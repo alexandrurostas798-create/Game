@@ -1,4 +1,6 @@
 // All sound is synthesised with WebAudio — no external assets.
+// Tuned for the sky-balance game: a soft levitation hum, rushing wind that
+// rises with gusts, and glassy chimes for shards, gyro lock and the Spire.
 export class SoundEngine {
   constructor() {
     this.ctx = null;
@@ -29,100 +31,105 @@ export class SoundEngine {
       master.connect(comp).connect(ctx.destination);
       this.master = master;
 
-      // Noise buffer used for wind, impacts and whooshes.
-      const len = ctx.sampleRate * 1.5;
+      const len = ctx.sampleRate * 2;
       const buf = ctx.createBuffer(1, len, ctx.sampleRate);
       const data = buf.getChannelData(0);
       for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
       this.noise = buf;
 
-      this._buildEngine();
+      this._buildAmbience();
       this.ready = true;
     } catch (err) {
       console.warn('Audio unavailable', err);
     }
   }
 
-  _buildEngine() {
+  _buildAmbience() {
     const ctx = this.ctx;
     const out = ctx.createGain();
     out.gain.value = 0.0;
     out.connect(this.master);
 
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.value = 240;
-    filter.Q.value = 2.2;
-    filter.connect(out);
-
-    const osc1 = ctx.createOscillator();
-    osc1.type = 'sawtooth';
-    osc1.frequency.value = 52;
-    const g1 = ctx.createGain();
-    g1.gain.value = 0.09;
-    osc1.connect(g1).connect(filter);
-
-    const osc2 = ctx.createOscillator();
-    osc2.type = 'triangle';
-    osc2.frequency.value = 78;
-    const g2 = ctx.createGain();
-    g2.gain.value = 0.12;
-    osc2.connect(g2).connect(filter);
+    // Levitation hum: warm triangle + sine sub.
+    const hum = ctx.createOscillator();
+    hum.type = 'triangle';
+    hum.frequency.value = 58;
+    const humGain = ctx.createGain();
+    humGain.gain.value = 0.16;
+    const humLp = ctx.createBiquadFilter();
+    humLp.type = 'lowpass';
+    humLp.frequency.value = 220;
+    hum.connect(humLp).connect(humGain).connect(out);
 
     const sub = ctx.createOscillator();
     sub.type = 'sine';
-    sub.frequency.value = 36;
-    const g3 = ctx.createGain();
-    g3.gain.value = 0.32;
-    sub.connect(g3).connect(out);
+    sub.frequency.value = 41;
+    const subGain = ctx.createGain();
+    subGain.gain.value = 0.24;
+    sub.connect(subGain).connect(out);
 
-    // Wind / thrust hiss.
+    // Crystalline shimmer (very quiet high partial).
+    const shine = ctx.createOscillator();
+    shine.type = 'sine';
+    shine.frequency.value = 880;
+    const shineGain = ctx.createGain();
+    shineGain.gain.value = 0.008;
+    shine.connect(shineGain).connect(out);
+
+    // Wind rush.
     const wind = ctx.createBufferSource();
     wind.buffer = this.noise;
     wind.loop = true;
     const windFilter = ctx.createBiquadFilter();
     windFilter.type = 'bandpass';
-    windFilter.frequency.value = 620;
-    windFilter.Q.value = 0.65;
+    windFilter.frequency.value = 480;
+    windFilter.Q.value = 0.55;
     const windGain = ctx.createGain();
     windGain.gain.value = 0.0;
     wind.connect(windFilter).connect(windGain).connect(out);
 
-    const whine = ctx.createOscillator();
-    whine.type = 'sine';
-    whine.frequency.value = 300;
-    const whineGain = ctx.createGain();
-    whineGain.gain.value = 0.0;
-    whine.connect(whineGain).connect(out);
+    // Gust howl (narrow, rises only during gusts).
+    const howl = ctx.createBufferSource();
+    howl.buffer = this.noise;
+    howl.loop = true;
+    const howlFilter = ctx.createBiquadFilter();
+    howlFilter.type = 'bandpass';
+    howlFilter.frequency.value = 1100;
+    howlFilter.Q.value = 2.4;
+    const howlGain = ctx.createGain();
+    howlGain.gain.value = 0.0;
+    howl.connect(howlFilter).connect(howlGain).connect(out);
 
-    osc1.start();
-    osc2.start();
+    hum.start();
     sub.start();
+    shine.start();
     wind.start();
-    whine.start();
+    howl.start();
 
-    this.engine = { out, filter, osc1, osc2, sub, windFilter, windGain, whine, whineGain };
+    this.engine = { out, hum, humLp, humGain, sub, subGain, shine, shineGain, wind, windFilter, windGain, howlFilter, howlGain };
   }
 
-  update({ speed = 0, boost = 0, active = false, joyX = 0, time = 0 }) {
+  // speed 0..40, wind 0..1 (gust intensity), tilt 0..1 (tilt / fall limit), active bool
+  update({ speed = 0, wind = 0, tilt = 0, active = false, time = 0 }) {
     if (!this.ready || !this.engine) return;
     const e = this.engine;
     const t = this.ctx.currentTime;
-    const targetGain = active ? 0.5 : 0.0;
-    e.out.gain.setTargetAtTime(targetGain, t, 0.12);
-    const s = speed;
-    const wobble = Math.sin(time * 7.3) * 1.2 + joyX * 6;
-    e.osc1.frequency.setTargetAtTime(46 + s * 0.32 + boost * 26 + wobble, t, 0.06);
-    e.osc2.frequency.setTargetAtTime(72 + s * 0.44 + boost * 34 - wobble, t, 0.06);
-    e.sub.frequency.setTargetAtTime(33 + s * 0.08 + boost * 10, t, 0.08);
-    e.filter.frequency.setTargetAtTime(230 + s * 6.5 + boost * 1050, t, 0.08);
-    e.windGain.gain.setTargetAtTime(active ? 0.02 + s * 0.00075 + boost * 0.15 : 0.0, t, 0.1);
-    e.windFilter.frequency.setTargetAtTime(620 + s * 4 + boost * 1400, t, 0.1);
-    e.whine.frequency.setTargetAtTime(240 + s * 4.2 + boost * 500, t, 0.05);
-    e.whineGain.gain.setTargetAtTime(active ? 0.012 + boost * 0.05 : 0.0, t, 0.1);
+    const target = active ? 0.42 : 0.0;
+    e.out.gain.setTargetAtTime(target, t, 0.16);
+    const wobble = Math.sin(time * 2.3) * 1.4;
+    e.hum.frequency.setTargetAtTime(54 + speed * 0.42 + wind * 14 + wobble, t, 0.09);
+    e.sub.frequency.setTargetAtTime(39 + speed * 0.12, t, 0.12);
+    e.humLp.frequency.setTargetAtTime(200 + speed * 4 + wind * 260, t, 0.1);
+    e.humGain.gain.setTargetAtTime(0.13 + tilt * 0.05, t, 0.12);
+    e.shine.frequency.setTargetAtTime(780 + speed * 5.5 + tilt * 120 + Math.sin(time * 1.7) * 12, t, 0.1);
+    e.shineGain.gain.setTargetAtTime(active ? 0.006 + wind * 0.01 : 0.0, t, 0.15);
+    e.windGain.gain.setTargetAtTime(active ? 0.02 + (speed / 34) * 0.075 + wind * 0.11 : 0.0, t, 0.12);
+    e.windFilter.frequency.setTargetAtTime(430 + speed * 8 + wind * 500, t, 0.12);
+    e.howlGain.gain.setTargetAtTime(active ? wind * 0.16 : 0.0, t, 0.16);
+    e.howlFilter.frequency.setTargetAtTime(820 + wind * 900 + Math.sin(time * 5.1) * 90, t, 0.1);
   }
 
-  _tone({ freq = 440, freqEnd = null, dur = 0.25, type = 'sine', vol = 0.12, delay = 0, curve = 'exp' }) {
+  _tone({ freq = 440, freqEnd = null, dur = 0.25, type = 'sine', vol = 0.12, delay = 0, curve = 'exp', attack = 0.012 }) {
     if (!this.ready) return;
     const ctx = this.ctx;
     const t0 = ctx.currentTime + delay;
@@ -135,7 +142,7 @@ export class SoundEngine {
     }
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.0001, t0);
-    g.gain.exponentialRampToValueAtTime(vol, t0 + 0.012);
+    g.gain.exponentialRampToValueAtTime(vol, t0 + attack);
     g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
     osc.connect(g).connect(this.master);
     osc.start(t0);
@@ -166,56 +173,99 @@ export class SoundEngine {
     this._tone({ freq: 720, freqEnd: 1080, dur: 0.09, type: 'triangle', vol: 0.08 });
   }
 
+  gimbalTick() {
+    this._tone({ freq: 1450, dur: 0.035, type: 'triangle', vol: 0.02 });
+  }
+
   countdownTick(final = false) {
-    this._tone({ freq: final ? 880 : 440, dur: final ? 0.4 : 0.14, type: 'triangle', vol: 0.11 });
-    if (final) this._tone({ freq: 1320, dur: 0.45, type: 'sine', vol: 0.06, delay: 0.03 });
+    if (final) {
+      this._tone({ freq: 880, dur: 0.42, type: 'triangle', vol: 0.12 });
+      this._tone({ freq: 1318.5, dur: 0.5, type: 'sine', vol: 0.07, delay: 0.04 });
+    } else {
+      this._tone({ freq: 440, dur: 0.15, type: 'triangle', vol: 0.11 });
+      this._tone({ freq: 660, dur: 0.1, type: 'sine', vol: 0.04, delay: 0.02 });
+    }
   }
 
-  gate(perfect = false) {
-    const notes = perfect ? [659.25, 880, 1318.5, 1568] : [523.25, 784, 1046.5];
-    notes.forEach((f, i) => {
-      this._tone({ freq: f, dur: 0.34, type: 'triangle', vol: 0.11, delay: i * 0.055 });
-      this._tone({ freq: f * 2, dur: 0.22, type: 'sine', vol: 0.035, delay: i * 0.055 });
+  // Glassy pickup chime; chain 1..5 raises the pitch.
+  shard(chain = 1) {
+    const step = Math.max(0, Math.min(4, chain - 1));
+    const base = 740 * Math.pow(2, step * 2 / 12);
+    this._tone({ freq: base, dur: 0.18, type: 'sine', vol: 0.11 });
+    this._tone({ freq: base * 1.5, dur: 0.26, type: 'sine', vol: 0.08, delay: 0.055 });
+    this._tone({ freq: base * 2.02, dur: 0.2, type: 'triangle', vol: 0.032, delay: 0.055 });
+  }
+
+  goldShard(chain = 1) {
+    const step = Math.max(0, Math.min(4, chain - 1));
+    const base = 880 * Math.pow(2, step * 2 / 12);
+    [1, 1.25, 1.5, 2].forEach((m, i) => {
+      this._tone({ freq: base * m, dur: 0.32, type: 'triangle', vol: 0.1, delay: i * 0.05 });
+      this._tone({ freq: base * m * 2, dur: 0.22, type: 'sine', vol: 0.035, delay: i * 0.05 });
     });
-    this._noise({ dur: 0.5, vol: 0.1, freq: 320, freqEnd: 3200, q: 1.2 });
   }
 
-  orb() {
-    this._tone({ freq: 987.8, dur: 0.16, type: 'sine', vol: 0.11 });
-    this._tone({ freq: 1318.5, dur: 0.24, type: 'sine', vol: 0.09, delay: 0.06 });
-    this._tone({ freq: 1975.5, dur: 0.2, type: 'triangle', vol: 0.035, delay: 0.06 });
+  gustWarn() {
+    this._noise({ dur: 0.65, vol: 0.11, freq: 300, freqEnd: 1500, q: 1.6 });
+    this._tone({ freq: 392, freqEnd: 523.25, dur: 0.32, type: 'triangle', vol: 0.06 });
+    this._tone({ freq: 392, freqEnd: 523.25, dur: 0.32, type: 'triangle', vol: 0.05, delay: 0.2 });
   }
 
-  miss() {
-    this._tone({ freq: 240, freqEnd: 130, dur: 0.3, type: 'sawtooth', vol: 0.07 });
-    this._tone({ freq: 120, freqEnd: 70, dur: 0.34, type: 'triangle', vol: 0.08, delay: 0.03 });
+  gustHit() {
+    this._noise({ dur: 0.85, vol: 0.2, freq: 1700, freqEnd: 260, q: 0.9 });
+    this._tone({ freq: 110, freqEnd: 64, dur: 0.6, type: 'sawtooth', vol: 0.07 });
   }
 
-  hit() {
-    this._noise({ dur: 0.42, vol: 0.34, freq: 1900, freqEnd: 120, q: 0.5, type: 'lowpass' });
-    this._tone({ freq: 180, freqEnd: 42, dur: 0.45, type: 'sawtooth', vol: 0.2 });
-    this._tone({ freq: 92, freqEnd: 30, dur: 0.55, type: 'sine', vol: 0.3 });
+  gyroReady() {
+    this._tone({ freq: 987.8, dur: 0.16, type: 'sine', vol: 0.055 });
+    this._tone({ freq: 1318.5, dur: 0.28, type: 'sine', vol: 0.06, delay: 0.07 });
   }
 
-  boostWhoosh() {
-    this._noise({ dur: 0.4, vol: 0.16, freq: 260, freqEnd: 2600, q: 1.4 });
+  gyro() {
+    this._noise({ dur: 0.55, vol: 0.14, freq: 2400, freqEnd: 420, q: 1.6 });
+    [523.25, 783.99, 1046.5, 1568].forEach((f, i) => {
+      this._tone({ freq: f, dur: 0.36, type: 'triangle', vol: 0.09, delay: i * 0.038 });
+    });
+    this._tone({ freq: 65.4, freqEnd: 98, dur: 0.5, type: 'sine', vol: 0.2 });
+  }
+
+  mine() {
+    this._noise({ dur: 0.45, vol: 0.32, freq: 1900, freqEnd: 110, q: 0.5, type: 'lowpass' });
+    this._tone({ freq: 190, freqEnd: 48, dur: 0.48, type: 'sawtooth', vol: 0.18 });
+    this._tone({ freq: 96, freqEnd: 32, dur: 0.55, type: 'sine', vol: 0.28 });
+  }
+
+  chainLost() {
+    this._tone({ freq: 330, freqEnd: 220, dur: 0.22, type: 'triangle', vol: 0.05 });
+  }
+
+  sector() {
+    [392, 523.25, 659.25].forEach((f, i) => {
+      this._tone({ freq: f, dur: 0.5, type: 'triangle', vol: 0.08, delay: i * 0.09 });
+    });
+    this._noise({ dur: 0.8, vol: 0.07, freq: 500, freqEnd: 2400, q: 1.0 });
+  }
+
+  fall() {
+    this._noise({ dur: 1.1, vol: 0.26, freq: 1200, freqEnd: 80, q: 0.5, type: 'lowpass' });
+    this._tone({ freq: 420, freqEnd: 90, dur: 1.0, type: 'sawtooth', vol: 0.1 });
+    this._tone({ freq: 220, freqEnd: 55, dur: 1.1, type: 'sine', vol: 0.16, delay: 0.05 });
   }
 
   win() {
     const seq = [523.25, 659.25, 783.99, 1046.5, 1318.5, 1568];
     seq.forEach((f, i) => {
-      this._tone({ freq: f, dur: 0.65, type: 'triangle', vol: 0.12, delay: i * 0.095 });
-      this._tone({ freq: f / 2, dur: 0.7, type: 'sine', vol: 0.08, delay: i * 0.095 });
+      this._tone({ freq: f, dur: 0.72, type: 'triangle', vol: 0.12, delay: i * 0.1 });
+      this._tone({ freq: f / 2, dur: 0.8, type: 'sine', vol: 0.08, delay: i * 0.1 });
     });
-    this._noise({ dur: 1.4, vol: 0.12, freq: 400, freqEnd: 5200, q: 0.9 });
+    this._noise({ dur: 1.5, vol: 0.12, freq: 400, freqEnd: 5200, q: 0.9 });
   }
 
   lose() {
     const seq = [392, 311.1, 246.9, 164.8];
     seq.forEach((f, i) => {
-      this._tone({ freq: f, freqEnd: f * 0.86, dur: 0.55, type: 'sawtooth', vol: 0.09, delay: i * 0.14 });
+      this._tone({ freq: f, freqEnd: f * 0.86, dur: 0.55, type: 'sawtooth', vol: 0.07, delay: i * 0.14 });
     });
-    this._noise({ dur: 0.7, vol: 0.24, freq: 900, freqEnd: 70, q: 0.5, type: 'lowpass' });
   }
 
   setMuted(muted) {

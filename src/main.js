@@ -7,1226 +7,1098 @@ import '@fontsource/rajdhani/latin-600.css';
 import '@fontsource/rajdhani/latin-700.css';
 import './style.css';
 
-import * as THREE from 'three';
 import {
-  GATES, GATE_RADIUS, FINISH_S, START_TIME, GATE_TIME_BONUS, PERFECT_RADIUS,
+  SHARDS, MINES, GUSTS, SECTORS, FINISH_DIST, MAX_X, MIN_Y, MAX_Y,
+  SHARD_POINTS, CHAIN_WINDOW, CHAIN_MAX, GOLD_COUNT, speedAt, sectorIndexAt,
 } from './track.js';
 import { createWorld } from './world.js';
+import { createHud } from './hud.js';
 import { SoundEngine } from './audio.js';
 
-const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-const smoothK = (rate, dt) => 1 - Math.exp(-rate * dt);
+const smooth01 = (x) => {
+  const t = clamp(x, 0, 1);
+  return t * t * (3 - 2 * t);
+};
+const RAD2DEG = 180 / Math.PI;
+const DEG2RAD = Math.PI / 180;
 
+// ---------------- Gameplay tuning ----------------
 const GAME = {
-  XB: 10.6,
-  YMIN: -4.2,
-  YMAX: 5.7,
-  BASE_SPEED: 73,
-  BOOST_SPEED: 33,
-  BOOST_DRAIN: 21,
-  BOOST_REGEN: 3.4,
-  LATERAL_X: 15.5,
-  LATERAL_Y: 11.8,
-  START_BOOST: 60,
-  SHIELD_HIT: 24,
-  COUNTDOWN_TOTAL: 2.7,
-  COUNTDOWN_STEP: 0.9,
+  STICK_MAX: 40,       // equilibrium tilt (deg) at full stick deflection (past the fall limit)
+  K: 11,               // angular restoring stiffness (1/s^2)
+  DAMP: 4.6,           // angular damping
+  FALL_TILT: 28,       // tilt beyond this starts the fall timer
+  FALL_TIME: 0.95,     // seconds over the limit before you tumble off
+  DANGER_TILT: 19,
+  GYRO_TIME: 1.15,
+  GYRO_COOLDOWN: 7.0,
+  GYRO_K: 30,
+  GYRO_DAMP: 9,
+  GYRO_WIND_SCALE: 0.12,
+  LATERAL_GAIN: 15.5,  // m/s per radian of roll
+  VERTICAL_GAIN: 13,   // m/s per radian of pitch
+  SHARD_RADIUS: 2.1,
+  MINE_RADIUS: 1.95,
+  MINE_KICK_ROLL: 1.2,
+  MINE_KICK_PITCH: 0.9,
+  POISE_TILT: 9,
+  POISE_RATE: 12,
+  FINISH_BONUS: 1500,
+  COUNT_STEP: 0.9,
+  GUST_WARN_DIST: 50,
+  GUST_RAMP_IN: 0.32,
+  GUST_RAMP_OUT: 0.38,
 };
 
-const dom = {
-  canvas: $('scene'),
-  loading: $('loading'),
-  hud: $('hud'),
-  menu: $('menu'),
-  pause: $('pause'),
-  result: $('result'),
-  countdown: $('countdown'),
-  countdownNum: $('countdownNum'),
-  countdownSub: $('countdownSub'),
-  toast: $('toast'),
-  damage: $('damage'),
-  boostTint: $('boostTint'),
-  timerVal: $('timerVal'),
-  timerFill: $('timerFill'),
-  timerWrap: document.querySelector('.hud-timer'),
-  scoreVal: $('scoreVal'),
-  comboVal: $('comboVal'),
-  shieldVal: $('shieldVal'),
-  shieldFill: $('shieldFill'),
-  boostVal: $('boostVal'),
-  boostFill: $('boostFill'),
-  speedVal: $('speedVal'),
-  gateVal: $('gateVal'),
-  shardVal: $('shardVal'),
-  sectorText: $('sectorText'),
-  progressFill: $('progressFill'),
-  progressShip: $('progressShip'),
-  gateMarker: $('gateMarker'),
-  gmLabel: $('gmLabel'),
-  gmDist: $('gmDist'),
-  boundaryWarn: $('boundaryWarn'),
-  boostHint: $('boostHint'),
-  bestScore: $('bestScore'),
-  startBtn: $('startBtn'),
-  resumeBtn: $('resumeBtn'),
-  pauseRestartBtn: $('pauseRestartBtn'),
-  pauseMenuBtn: $('pauseMenuBtn'),
-  retryBtn: $('retryBtn'),
-  resultMenuBtn: $('resultMenuBtn'),
-  pauseBtn: $('pauseBtn'),
-  boostBtn: $('boostBtn'),
-  muteBtn: $('muteBtn'),
-  pauseScore: $('pauseScore'),
-  pauseGates: $('pauseGates'),
-  pauseTime: $('pauseTime'),
-  resultEyebrow: $('resultEyebrow'),
-  resultTitle: $('resultTitle'),
-  resultSub: $('resultSub'),
-  resultScore: $('resultScore'),
-  resultGates: $('resultGates'),
-  resultShards: $('resultShards'),
-  resultTime: $('resultTime'),
-  resultShield: $('resultShield'),
-  resultBest: $('resultBest'),
-};
+const BEST_KEY = 'gj_prism_balance_best_v1';
+const MUTE_KEY = 'gj_prism_balance_muted_v1';
 
-const state = {
-  mode: 'menu',
-  pausedFrom: 'playing',
-  resultShown: false,
-  resultDelay: 0,
-  result: null,
-  time: 0,
-  worldTime: 0,
-  menuS: 10,
-  locked: false,
-  // flight
-  s: 0,
-  px: 0,
-  py: 0,
-  vx: 0,
-  vy: 0,
-  speed: 24,
-  joyX: 0,
-  joyY: 0,
-  targetX: 0,
-  targetY: 0,
-  mouseAcc: { x: 0, y: 0 },
-  drag: { active: false, id: -1, startX: 0, startY: 0, x: 0, y: 0, touch: false },
-  // systems
-  boosting: false,
-  boostAmt: 0,
-  boostEnergy: GAME.START_BOOST,
-  shield: 100,
-  timeLeft: START_TIME,
-  maxTimeSeen: START_TIME,
-  elapsed: 0,
-  score: 0,
-  combo: 0,
-  bestCombo: 0,
-  gatesPassed: 0,
-  gatesMissed: 0,
-  orbs: 0,
-  nextGate: 0,
-  shake: 0,
-  flash: 0,
-  damageFlash: 0,
-  boundaryWarn: 0,
-  coreBonus: 0,
-  // countdown / overlays
-  countdown: 0,
-  countdownStage: 3,
-  goTimer: 0,
-  toastTime: 0,
-  // input
-  keys: new Set(),
-  touchBoost: false,
-  muted: false,
-  best: 0,
-  fpsSamples: 0,
-  fpsAccum: 0,
-  dpr: 1,
-};
+const $ = (id) => document.getElementById(id);
 
+// ---------------- Boot ----------------
+const canvas = $('scene');
+const world = createWorld(canvas);
 const audio = new SoundEngine();
-const tmpVec = new THREE.Vector3();
-const tmpDir = new THREE.Vector3();
-let world = null;
-let renderer = null;
-let lastFrame = performance.now();
+const hud = createHud({
+  onStart: () => startRun(),
+  onPause: () => togglePause(),
+  onMute: () => toggleMute(),
+  onResume: () => togglePause(),
+  onRestart: () => startRun(),
+  onMenu: () => goMenu(),
+  onGyro: () => activateGyro(),
+});
 
-// ============================================================
-// Persistence
-// ============================================================
-function loadBest() {
+function readBest() {
   try {
-    return parseInt(localStorage.getItem('glass-joystick-best') || '0', 10) || 0;
-  } catch {
+    const v = parseInt(localStorage.getItem(BEST_KEY) || '0', 10);
+    return Number.isFinite(v) ? v : 0;
+  } catch (e) {
     return 0;
   }
 }
-
-function saveBest(v) {
+function writeBest(v) {
   try {
-    localStorage.setItem('glass-joystick-best', String(Math.round(v)));
-  } catch {
-    /* storage can be unavailable in private modes; scoring still works */
-  }
+    localStorage.setItem(BEST_KEY, String(v));
+  } catch (e) { /* storage may be blocked */ }
 }
 
-function loadMuted() {
-  try {
-    return localStorage.getItem('glass-joystick-muted') === '1';
-  } catch {
-    return false;
-  }
+let best = readBest();
+let muted = false;
+try { muted = localStorage.getItem(MUTE_KEY) === '1'; } catch (e) { /* ignore */ }
+audio.muted = muted;
+hud.setMuted(muted);
+hud.setBest(best);
+
+// ---------------- State ----------------
+const state = {
+  mode: 'menu',
+  time: 0,
+  runTime: 0,
+  finishTime: 0,
+  countT: 0,
+  countLast: 0,
+  goT: 0,
+  dist: 0, px: 0, py: 0,
+  roll: 0, pitch: 0, rollVel: 0, pitchVel: 0,
+  speed: 0,
+  windX: 0, windY: 0, gustEnv: 0,
+  gyroTimer: 0, gyroCooldown: 0, gyroFlash: 0,
+  tiltDeg: 0, danger: 0, fallTimer: 0, fallFrac: 0,
+  fallT: 0, fallDir: 1,
+  finishT: 0, finishFlare: 0, camLookUp: 0,
+  shake: 0,
+  chain: 0, chainTimer: 0, bestChain: 0,
+  shardCount: 0, goldCount: 0, shardPts: 0, poisePts: 0, poiseTime: 0,
+  hitCount: 0,
+  score: 0,
+  finishBonus: 0,
+  shardFlags: new Uint8Array(SHARDS.length),
+  mineFlags: new Uint8Array(MINES.length),
+  gustWarned: new Uint8Array(GUSTS.length),
+  gustStarted: new Uint8Array(GUSTS.length),
+  activeGust: null,
+  warnGust: null,
+  sectorIndex: 0,
+  edgeWarnCd: 0,
+  pausedFrom: 'playing',
+  result: null,
+  best,
+  muted,
+};
+
+const input = {
+  pointerActive: false,
+  pointerId: null,
+  pointerType: 'mouse',
+  originX: 0,
+  originY: 0,
+  dragScreenX: 0,
+  dragScreenY: 0,
+  vecX: 0, vecY: 0,
+  keys: new Set(),
+  keyX: 0, keyY: 0,
+  x: 0, y: 0,
+  hintHidden: false,
+};
+
+const auto = { enabled: false };
+
+function resetPointer() {
+  input.pointerActive = false;
+  input.pointerId = null;
+  input.vecX = 0;
+  input.vecY = 0;
+  hud.hideDragRing();
 }
 
-function storeMuted(v) {
-  try {
-    localStorage.setItem('glass-joystick-muted', v ? '1' : '0');
-  } catch {
-    /* ignore */
-  }
-}
-
-function formatScore(n) {
-  return Math.round(n).toLocaleString('en-US');
-}
-
-function formatTime(t) {
-  const v = Math.max(0, t);
-  const m = Math.floor(v / 60);
-  const s = v - m * 60;
-  return `${m}:${s.toFixed(1).padStart(4, '0')}`;
-}
-
-// ============================================================
-// HUD helpers
-// ============================================================
-function setText(el, value) {
-  if (el && el.textContent !== value) el.textContent = value;
-}
-
-function showToast(text, sub = '', cls = '', duration = 1.15) {
-  dom.toast.textContent = text;
-  dom.toast.dataset.sub = sub;
-  dom.toast.className = `toast show ${cls}`.trim();
-  state.toastTime = duration;
-}
-
-function hideToast() {
-  state.toastTime = 0;
-  dom.toast.className = 'toast';
-}
-
-function setCountdownView(text, sub, isGo) {
-  dom.countdownNum.textContent = text;
-  dom.countdownSub.textContent = sub;
-  dom.countdown.classList.toggle('go', isGo);
-  dom.countdownNum.style.animation = 'none';
-  // restart the pop animation
-  void dom.countdownNum.offsetWidth;
-  dom.countdownNum.style.animation = '';
-  dom.countdown.classList.remove('is-hidden');
-}
-
-function hideCountdown() {
-  dom.countdown.classList.add('is-hidden');
-}
-
-function setPlayingChrome(active) {
-  dom.pauseBtn.classList.toggle('is-hidden', !active);
-  if (document.body.classList.contains('touch')) {
-    dom.boostBtn.classList.toggle('is-hidden', !active);
-  }
-}
-
-function refreshBestLabel() {
-  state.best = loadBest();
-  dom.bestScore.textContent = state.best > 0 ? formatScore(state.best) : 'NO RECORD';
-}
-
-function updateHUD() {
-  const timePct = clamp(state.timeLeft / Math.max(1, state.maxTimeSeen), 0, 1) * 100;
-  setText(dom.timerVal, formatTime(state.timeLeft));
-  dom.timerFill.style.width = `${timePct}%`;
-  dom.timerWrap.classList.toggle('low', state.timeLeft <= 10 && (state.mode === 'playing' || state.mode === 'countdown'));
-
-  setText(dom.scoreVal, String(Math.round(state.score)).padStart(6, '0'));
-  setText(dom.comboVal, `×${Math.max(1, state.combo)}`);
-  setText(dom.shieldVal, String(Math.round(state.shield)));
-  setText(dom.boostVal, String(Math.round(state.boostEnergy)));
-  dom.shieldFill.style.width = `${clamp(state.shield, 0, 100)}%`;
-  dom.shieldFill.classList.toggle('low', state.shield <= 35);
-  dom.boostFill.style.width = `${clamp(state.boostEnergy, 0, 100)}%`;
-  setText(dom.speedVal, String(Math.round(state.speed)).padStart(3, '0'));
-  setText(dom.gateVal, `${state.gatesPassed}/${GATES.length}`);
-  setText(dom.shardVal, String(state.orbs));
-
-  const progress = clamp(state.s / FINISH_S, 0, 1) * 100;
-  dom.progressFill.style.width = `${progress}%`;
-  dom.progressShip.style.left = `${progress}%`;
-
-  // Sector label follows progress.
-  let sector = 'APPROACH VECTOR';
-  if (state.s > FINISH_S * 0.86) sector = 'PRISM CORE';
-  else if (state.s > FINISH_S * 0.64) sector = 'INNER SANCTUM';
-  else if (state.s > FINISH_S * 0.4) sector = 'GLASS NAVE';
-  else if (state.s > FINISH_S * 0.16) sector = 'OUTER CHORUS';
-  setText(dom.sectorText, sector);
-
-  dom.hud.classList.toggle('boosting', state.boosting && state.mode === 'playing');
-  dom.boundaryWarn.classList.toggle('show', state.boundaryWarn > 0 && state.mode === 'playing');
-  const canHintBoost =
-    state.mode === 'playing' &&
-    !state.boosting &&
-    state.boostEnergy >= 96 &&
-    state.elapsed > 1.2 &&
-    state.nextGate > 0;
-  dom.boostHint.classList.toggle('show', canHintBoost);
-
-  dom.damage.classList.toggle('show', state.damageFlash > 0.25 || (state.shield <= 26 && (state.mode === 'playing' || state.mode === 'countdown')));
-  dom.boostTint.style.opacity = String((state.mode === 'playing' ? state.boostAmt : 0) * 0.85);
-}
-
-function updateMarker() {
-  // Keep the centre clear while the countdown / GO banner is on screen.
-  const active = state.mode === 'playing' && state.goTimer <= 0.28;
-  if (!active) {
-    dom.gateMarker.classList.remove('visible');
-    return;
-  }
-  let targetPos;
-  let label;
-  let dist;
-  let color;
-  if (state.nextGate < GATES.length) {
-    const g = world.gates[state.nextGate];
-    targetPos = g.worldPos;
-    label = `GATE ${String(state.nextGate + 1).padStart(2, '0')}`;
-    dist = Math.max(0, Math.round(g.s - state.s));
-    color = '#ffc857';
-  } else {
-    targetPos = world.finishPos;
-    label = 'PRISM CORE';
-    dist = Math.max(0, Math.round(FINISH_S - state.s));
-    color = '#ff9be8';
-  }
-
-  const cam = world.camera;
-  tmpVec.copy(targetPos).project(cam);
-  cam.getWorldDirection(tmpDir);
-  const inFront = tmpDir.dot(targetPos.clone().sub(cam.position)) > 0.5;
-  const w = window.innerWidth;
-  const h = window.innerHeight;
-  if (!inFront || tmpVec.z > 1 || Math.abs(tmpVec.x) > 1.25 || Math.abs(tmpVec.y) > 1.25) {
-    dom.gateMarker.classList.remove('visible');
-    return;
-  }
-  const x = clamp((tmpVec.x * 0.5 + 0.5) * w, 64, w - 64);
-  const y = clamp((-tmpVec.y * 0.5 + 0.5) * h, 166, h - 172);
-  dom.gateMarker.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
-  dom.gateMarker.style.setProperty('--mc', color);
-  setText(dom.gmLabel, label);
-  setText(dom.gmDist, `${dist} m`);
-  dom.gateMarker.classList.add('visible');
-}
-
-// ============================================================
-// State transitions
-// ============================================================
 function resetRunState() {
-  state.s = 0;
-  state.px = 0;
-  state.py = 0;
-  state.vx = 0;
-  state.vy = 0;
-  state.speed = 24;
-  state.joyX = 0;
-  state.joyY = 0;
-  state.targetX = 0;
-  state.targetY = 0;
-  state.mouseAcc.x = 0;
-  state.mouseAcc.y = 0;
-  state.drag.active = false;
-  state.drag.x = 0;
-  state.drag.y = 0;
-  state.boosting = false;
-  state.boostAmt = 0;
-  state.boostEnergy = GAME.START_BOOST;
-  state.shield = 100;
-  state.timeLeft = START_TIME;
-  state.maxTimeSeen = START_TIME;
-  state.elapsed = 0;
-  state.score = 0;
-  state.combo = 0;
-  state.bestCombo = 0;
-  state.gatesPassed = 0;
-  state.gatesMissed = 0;
-  state.orbs = 0;
-  state.nextGate = 0;
+  state.runTime = 0;
+  state.finishTime = 0;
+  state.countT = 0;
+  state.countLast = 0;
+  state.goT = 0;
+  state.dist = 0; state.px = 0; state.py = 0;
+  state.roll = 0; state.pitch = 0; state.rollVel = 0; state.pitchVel = 0;
+  state.speed = 0;
+  state.windX = 0; state.windY = 0; state.gustEnv = 0;
+  state.gyroTimer = 0; state.gyroCooldown = 0; state.gyroFlash = 0;
+  state.tiltDeg = 0; state.danger = 0; state.fallTimer = 0; state.fallFrac = 0;
+  state.fallT = 0; state.fallDir = 1;
+  state.finishT = 0; state.finishFlare = 0; state.camLookUp = 0;
   state.shake = 0;
-  state.flash = 0;
-  state.damageFlash = 0;
-  state.boundaryWarn = 0;
-  state.coreBonus = 0;
-  state.countdown = GAME.COUNTDOWN_TOTAL;
-  state.countdownStage = 3;
-  state.goTimer = 0;
-  state.resultShown = false;
-  state.resultDelay = 0;
+  state.chain = 0; state.chainTimer = 0; state.bestChain = 0;
+  state.shardCount = 0; state.goldCount = 0; state.shardPts = 0; state.poisePts = 0; state.poiseTime = 0;
+  state.hitCount = 0;
+  state.score = 0; state.finishBonus = 0;
+  state.shardFlags.fill(0);
+  state.mineFlags.fill(0);
+  state.gustWarned.fill(0);
+  state.gustStarted.fill(0);
+  state.activeGust = null;
+  state.warnGust = null;
+  state.sectorIndex = 0;
+  state.edgeWarnCd = 0;
   state.result = null;
-  state.touchBoost = false;
-  state.keys.clear();
-  hideToast();
-  dom.damage.classList.remove('show');
-  dom.boostTint.style.opacity = '0';
-  dom.comboVal.classList.remove('bump');
-  dom.gateMarker.classList.remove('visible');
-  dom.pauseBtn.classList.remove('boost-active');
+  input.keys.clear();
+  input.keyX = 0; input.keyY = 0;
+  input.x = 0; input.y = 0;
+  resetPointer();
+  world.resetFx();
 }
 
-function lockPointer() {
-  if (document.body.classList.contains('touch')) return;
-  if (document.pointerLockElement === dom.canvas) return;
-  try {
-    const result = dom.canvas.requestPointerLock();
-    if (result && typeof result.catch === 'function') result.catch(() => {});
-  } catch {
-    /* Drag steering is the fallback when pointer lock is unavailable. */
-  }
-}
-
-function blurActive() {
-  if (document.activeElement && typeof document.activeElement.blur === 'function') {
-    document.activeElement.blur();
-  }
-}
-
+// ---------------- Flow ----------------
 function startRun() {
   audio.init();
   audio.click();
-  blurActive();
-  dom.menu.classList.add('is-hidden');
-  dom.pause.classList.add('is-hidden');
-  dom.result.classList.add('is-hidden');
-  dom.hud.classList.remove('is-hidden');
   resetRunState();
-  world.resetRun();
-  world.overlay.setLayout('play');
   state.mode = 'countdown';
-  state.countdown = GAME.COUNTDOWN_TOTAL;
-  state.countdownStage = 3;
-  setCountdownView('3', 'CALIBRATING GIMBAL', false);
-  document.body.classList.add('playing');
-  document.body.classList.remove('boosting', 'muted-result');
-  setPlayingChrome(true);
-  audio.countdownTick(false);
-  lockPointer();
-  lastFrame = performance.now();
+  state.countT = GAME.COUNT_STEP * 3;
+  state.countLast = 4;
+  hud.setMode('countdown');
+  hud.hideBanner();
+  audio.setMuted(state.muted);
+  state.time = state.time || 0;
 }
 
-function pauseGame() {
-  if (state.mode !== 'playing' && state.mode !== 'countdown') return;
-  state.pausedFrom = state.mode;
-  state.mode = 'paused';
-  state.boosting = false;
-  state.touchBoost = false;
-  state.drag.active = false;
-  state.drag.x = 0;
-  state.drag.y = 0;
-  state.keys.clear();
-  document.body.classList.remove('playing', 'boosting', 'locked');
-  hideCountdown();
-  dom.gateMarker.classList.remove('visible');
-  dom.toast.classList.remove('show');
-  setText(dom.pauseScore, formatScore(state.score));
-  setText(dom.pauseGates, `${state.gatesPassed}/${GATES.length}`);
-  setText(dom.pauseTime, formatTime(state.timeLeft));
-  dom.pause.classList.remove('is-hidden');
-  setPlayingChrome(false);
-  if (document.pointerLockElement === dom.canvas) {
-    try {
-      document.exitPointerLock();
-    } catch {
-      /* ignore */
-    }
-  }
-  audio.click();
-}
-
-function resumeGame() {
-  if (state.mode !== 'paused') return;
-  audio.init();
-  audio.click();
-  blurActive();
-  dom.pause.classList.add('is-hidden');
-  state.mode = state.pausedFrom || 'playing';
-  document.body.classList.add('playing');
-  if (state.mode === 'countdown') {
-    setCountdownView(String(state.countdownStage), state.countdownStage === 3 ? 'CALIBRATING GIMBAL' : state.countdownStage === 2 ? 'ALIGNING PRISM GATES' : 'FULL THROTTLE', false);
-  }
-  setPlayingChrome(true);
-  lockPointer();
-  lastFrame = performance.now();
+function startPlaying() {
+  state.mode = 'playing';
+  state.goT = 0.85;
+  state.runTime = 0;
+  hud.setMode('playing');
+  hud.showGo('TILT INTO THE CURRENT');
+  audio.countdownTick(true);
+  state.shake = Math.max(state.shake, 0.1);
 }
 
 function goMenu() {
-  state.mode = 'menu';
-  state.locked = false;
-  state.boosting = false;
-  state.touchBoost = false;
-  state.keys.clear();
-  state.drag.active = false;
-  state.drag.x = 0;
-  state.drag.y = 0;
-  state.mouseAcc.x = 0;
-  state.mouseAcc.y = 0;
-  state.targetX = 0;
-  state.targetY = 0;
-  state.joyX = 0;
-  state.joyY = 0;
-  state.flash = 0;
-  state.menuS = 10;
-  document.body.classList.remove('playing', 'boosting', 'locked', 'result-open');
-  if (document.pointerLockElement === dom.canvas) {
-    try {
-      document.exitPointerLock();
-    } catch {
-      /* ignore */
-    }
+  if (state.mode === 'paused') {
+    // resume clock state before resetting
   }
-  dom.pause.classList.add('is-hidden');
-  dom.result.classList.add('is-hidden');
-  dom.hud.classList.add('is-hidden');
-  dom.menu.classList.remove('is-hidden');
-  dom.gateMarker.classList.remove('visible');
-  dom.damage.classList.remove('show');
-  dom.boostTint.style.opacity = '0';
-  hideCountdown();
-  hideToast();
-  setPlayingChrome(false);
-  world.resetRun();
-  world.overlay.setLayout('menu');
-  refreshBestLabel();
-  lastFrame = performance.now();
-}
-
-function snapshotResult(win, reason) {
-  return {
-    win,
-    reason,
-    score: Math.round(state.score),
-    gatesPassed: state.gatesPassed,
-    gatesMissed: state.gatesMissed,
-    orbs: state.orbs,
-    timeLeft: state.timeLeft,
-    shield: state.shield,
-    combo: state.bestCombo,
-    coreBonus: state.coreBonus,
-    newBest: false,
-    best: state.best,
-  };
-}
-
-function endRun(reason) {
-  if (state.mode === 'result') return;
-  const win = reason === 'win';
-  state.mode = 'result';
-  state.boosting = false;
-  state.touchBoost = false;
-  state.keys.clear();
-  state.drag.active = false;
-  state.drag.x = 0;
-  state.drag.y = 0;
-  document.body.classList.remove('playing', 'boosting', 'locked');
-  dom.gateMarker.classList.remove('visible');
-  dom.boostHint.classList.remove('show');
-  dom.boundaryWarn.classList.remove('show');
-  hideCountdown();
-  setPlayingChrome(false);
-
-  if (win) {
-    state.coreBonus = Math.round(Math.max(0, state.timeLeft) * 60 + Math.max(0, state.shield) * 20);
-    state.score += state.coreBonus;
-    world.spawnCoreBurst();
-    audio.win();
-    state.flash = 1;
-  } else {
-    audio.lose();
-    state.flash = 0.7;
-    if (reason === 'shattered') {
-      state.damageFlash = 1;
-      state.shake = 1.3;
-    }
-  }
-
-  const result = snapshotResult(win, reason);
-  const previousBest = loadBest();
-  if (result.score > previousBest) {
-    result.newBest = result.score > 0;
-    result.best = result.score;
-    saveBest(result.score);
-    refreshBestLabel();
-  } else {
-    result.best = previousBest;
-  }
-  state.result = result;
-  state.resultDelay = win ? 0.95 : 0.6;
-  state.resultShown = false;
-  state.shake = Math.max(state.shake, win ? 0.25 : state.shake);
-
-  if (document.pointerLockElement === dom.canvas) {
-    try {
-      document.exitPointerLock();
-    } catch {
-      /* ignore */
-    }
-  }
-}
-
-function showResultModal() {
-  const r = state.result;
-  if (!r) return;
-  state.resultShown = true;
-  const eyebrow = r.win ? 'CORE REACHED' : r.reason === 'shattered' ? 'SHIELD BREACH' : 'TIME CRYSTAL SPENT';
-  dom.resultEyebrow.innerHTML = `<span class="eyebrow-line"></span>${eyebrow}<span class="eyebrow-line"></span>`;
-  if (r.win) {
-    dom.resultTitle.innerHTML = 'PRISM <span>CORE</span>';
-    dom.resultSub.textContent =
-      r.gatesMissed === 0
-        ? 'A flawless line through the glass cathedral. Every gate answered — the Prism Core is awake.'
-        : 'You threaded the glass cathedral and woke the Prism Core. Cleaner lines will push your score higher.';
-  } else if (r.reason === 'shattered') {
-    dom.resultTitle.innerHTML = 'SHIELD <span>SHATTERED</span>';
-    dom.resultSub.textContent = 'The obsidian spikes tore through your prism shield. Watch the crimson clusters and keep a cleaner line.';
-  } else {
-    dom.resultTitle.innerHTML = 'TIME <span>EXPIRED</span>';
-    dom.resultSub.textContent = 'The time crystal burned out before you reached the core. Thread every gate to buy more seconds.';
-  }
-  dom.resultTitle.classList.toggle('fail', !r.win);
-  setText(dom.resultScore, formatScore(r.score));
-  setText(dom.resultGates, `${r.gatesPassed}/${GATES.length}`);
-  setText(dom.resultShards, String(r.orbs));
-  setText(dom.resultTime, `${Math.max(0, r.timeLeft).toFixed(1)}s`);
-  setText(dom.resultShield, `${Math.round(Math.max(0, r.shield))}%`);
-  dom.resultBest.classList.toggle('show', r.newBest);
-  setText(dom.resultBest, r.newBest ? 'NEW BEST' : '');
-  dom.resultScore.classList.remove('result-score-anim');
-  dom.result.classList.remove('is-hidden');
-  hideToast();
+  audio.init();
   audio.click();
+  resetRunState();
+  state.mode = 'menu';
+  hud.setMode('menu');
+  hud.setBest(state.best);
+  audio.update({ speed: 0, wind: 0, tilt: 0, active: false, time: state.time });
 }
 
-// ============================================================
-// Gameplay helpers
-// ============================================================
-function interpolatePlayer(prevS, prevPx, prevPy, s) {
-  const span = state.s - prevS;
-  const t = span > 0.0001 ? clamp((s - prevS) / span, 0, 1) : 1;
-  return {
-    x: prevPx + (state.px - prevPx) * t,
-    y: prevPy + (state.py - prevPy) * t,
-  };
-}
-
-function handleGates(prevS, prevPx, prevPy) {
-  while (state.nextGate < GATES.length && state.s >= GATES[state.nextGate].s) {
-    const index = state.nextGate;
-    const gate = GATES[index];
-    const at = interpolatePlayer(prevS, prevPx, prevPy, gate.s);
-    const dist = Math.hypot(at.x - gate.x, at.y - gate.y);
-    const passed = dist <= GATE_RADIUS - 0.2;
-    const perfect = passed && dist <= PERFECT_RADIUS;
-    if (passed) {
-      state.combo += 1;
-      state.bestCombo = Math.max(state.bestCombo, state.combo);
-      const points = 600 + Math.min(state.combo - 1, 7) * 150 + (perfect ? 300 : 0);
-      state.score += points;
-      state.gatesPassed += 1;
-      const bonus = GATE_TIME_BONUS + (perfect ? 0.3 : 0);
-      state.timeLeft = Math.min(80, state.timeLeft + bonus);
-      state.maxTimeSeen = Math.max(state.maxTimeSeen, state.timeLeft, START_TIME);
-      state.flash = 1;
-      state.shake = Math.max(state.shake, perfect ? 0.16 : 0.06);
-      audio.gate(perfect);
-      showToast(
-        perfect ? 'PERFECT GATE' : 'GATE CLEAR',
-        `+${points} PTS · +${bonus.toFixed(1)}s · CHAIN ×${state.combo + 1}`,
-        perfect ? 'perfect' : '',
-        1.25
-      );
-      dom.comboVal.classList.remove('bump');
-      void dom.comboVal.offsetWidth;
-      dom.comboVal.classList.add('bump');
-      world.markGate(index, true, perfect);
-    } else {
-      state.combo = 0;
-      state.gatesMissed += 1;
-      state.flash = 0.35;
-      audio.miss();
-      showToast('GATE MISSED', 'NO TIME BONUS · CHAIN RESET', 'bad', 1.1);
-      world.markGate(index, false, false);
-    }
-    state.nextGate += 1;
-    world.highlightNext(state.nextGate);
-  }
-}
-
-function handleOrbs(prevS, prevPx, prevPy) {
-  const orbs = world.orbs;
-  for (let i = 0; i < orbs.length; i++) {
-    const orb = orbs[i];
-    if (orb.taken) continue;
-    if (orb.s > state.s) break; // sorted by s
-    if (orb.s < prevS) continue;
-    const at = interpolatePlayer(prevS, prevPx, prevPy, orb.s);
-    if (Math.hypot(at.x - orb.x, at.y - orb.y) <= 2.5) {
-      const points = 150 + Math.min(state.combo, 8) * 20;
-      state.score += points;
-      state.orbs += 1;
-      state.boostEnergy = Math.min(100, state.boostEnergy + 14);
-      state.flash = Math.max(state.flash, 0.35);
-      world.collectOrb(i);
-      audio.orb();
-      showToast(`+${points} LIGHT SHARD`, 'BOOST CELL +14', 'orb', 0.7);
-    }
-  }
-}
-
-function handleObstacles(prevS, prevPx, prevPy) {
-  const obstacles = world.obstacles;
-  for (let i = 0; i < obstacles.length; i++) {
-    const ob = obstacles[i];
-    if (!ob.alive) continue;
-    if (ob.s > state.s) break; // sorted by s
-    if (ob.s < prevS) continue;
-    const at = interpolatePlayer(prevS, prevPx, prevPy, ob.s);
-    const dx = at.x - ob.x;
-    const dy = at.y - ob.y;
-    if (Math.hypot(dx, dy) <= ob.radius) {
-      world.hitObstacle(i);
-      state.shield = Math.max(0, state.shield - GAME.SHIELD_HIT);
-      state.combo = 0;
-      state.boostEnergy = Math.max(0, state.boostEnergy - 12);
-      state.damageFlash = 1;
-      state.shake = 1.15;
-      state.flash = 0.8;
-      state.speed = Math.max(40, state.speed * 0.66);
-      const sx = Math.abs(dx) > 0.05 ? Math.sign(dx) : (state.px >= ob.x ? 1 : -1);
-      const sy = Math.abs(dy) > 0.05 ? Math.sign(dy) : (state.py >= ob.y ? 1 : -1);
-      state.vx += sx * 10;
-      state.vy += sy * 7;
-      state.px += sx * 0.4;
-      state.py += sy * 0.3;
-      audio.hit();
-      showToast('OBSIDIAN IMPACT', `SHIELD −${GAME.SHIELD_HIT} · CHAIN LOST`, 'bad', 1.25);
-      if (state.shield <= 0) {
-        endRun('shattered');
-        return;
-      }
-    }
-  }
-}
-
-function computeInput(dt) {
-  const keys = state.keys;
-  const keyX = (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) - (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
-  const keyY = (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) - (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0);
-
-  if (state.locked) {
-    const decay = Math.exp(-dt * 1.05);
-    state.mouseAcc.x *= decay;
-    state.mouseAcc.y *= decay;
-    state.targetX = clamp(state.mouseAcc.x + keyX, -1, 1);
-    state.targetY = clamp(state.mouseAcc.y + keyY, -1, 1);
-  } else {
-    state.targetX = clamp(state.drag.x + keyX, -1, 1);
-    state.targetY = clamp(state.drag.y + keyY, -1, 1);
-  }
-
-  const k = smoothK(8.5, dt);
-  state.joyX += (state.targetX - state.joyX) * k;
-  state.joyY += (state.targetY - state.joyY) * k;
-}
-
-function updateCountdown(dt) {
-  state.countdown -= dt;
-  const stage = Math.ceil(state.countdown / GAME.COUNTDOWN_STEP);
-  if (stage !== state.countdownStage && stage >= 1 && stage <= 3) {
-    state.countdownStage = stage;
-    const subs = { 3: 'CALIBRATING GIMBAL', 2: 'ALIGNING PRISM GATES', 1: 'FULL THROTTLE' };
-    setCountdownView(String(stage), subs[stage], false);
-    audio.countdownTick(false);
-  }
-  state.speed += (21 - state.speed) * smoothK(1.6, dt);
-  state.s += state.speed * dt;
-  state.px += (0 - state.px) * smoothK(4, dt);
-  state.py += (0 - state.py) * smoothK(4, dt);
-  state.joyX += (state.targetX - state.joyX) * smoothK(8.5, dt);
-  state.joyY += (state.targetY - state.joyY) * smoothK(8.5, dt);
-  state.flash = Math.max(0, state.flash - dt * 2);
-  state.shake = Math.max(0, state.shake - dt * 2.4);
-  state.damageFlash = Math.max(0, state.damageFlash - dt * 2.4);
-
-  if (state.countdown <= 0) {
-    state.mode = 'playing';
-    state.countdown = 0;
-    state.countdownStage = 0;
-    state.goTimer = 0.85;
-    setCountdownView('GO!', 'THREAD THE GATES', true);
-    audio.countdownTick(true);
-    state.flash = 0.6;
-  }
-}
-
-function updatePlaying(dt) {
-  state.elapsed += dt;
-  const prevS = state.s;
-  const prevPx = state.px;
-  const prevPy = state.py;
-
-  // Boost cell.
-  const wantBoost = (state.keys.has('Space') || state.touchBoost) && state.boostEnergy > 0.5;
-  if (wantBoost && !state.boosting) {
-    audio.boostWhoosh();
-    dom.boostHint.classList.remove('show');
-  }
-  state.boosting = wantBoost;
-  if (state.boosting) {
-    state.boostEnergy = Math.max(0, state.boostEnergy - GAME.BOOST_DRAIN * dt);
-    if (state.boostEnergy <= 0.01) {
-      state.boostEnergy = 0;
-      state.boosting = false;
-    }
-  } else {
-    state.boostEnergy = Math.min(100, state.boostEnergy + GAME.BOOST_REGEN * dt);
-  }
-  state.boostAmt += ((state.boosting ? 1 : 0) - state.boostAmt) * smoothK(5.5, dt);
-
-  // Forward motion.
-  const speedTarget = GAME.BASE_SPEED + GAME.BOOST_SPEED * state.boostAmt;
-  state.speed += (speedTarget - state.speed) * smoothK(2.1, dt);
-  state.s += state.speed * dt;
-
-  // Lateral / vertical flight.
-  const kLateral = smoothK(6.5, dt);
-  state.vx += (state.joyX * GAME.LATERAL_X - state.vx) * kLateral;
-  state.vy += (state.joyY * GAME.LATERAL_Y - state.vy) * kLateral;
-  state.px += state.vx * dt;
-  state.py += state.vy * dt;
-
-  let atEdge = false;
-  if (state.px < -GAME.XB) { state.px = -GAME.XB; state.vx = Math.max(0, state.vx) * 0.15; atEdge = true; }
-  if (state.px > GAME.XB) { state.px = GAME.XB; state.vx = Math.min(0, state.vx) * 0.15; atEdge = true; }
-  if (state.py < GAME.YMIN) { state.py = GAME.YMIN; state.vy = Math.max(0, state.vy) * 0.15; atEdge = true; }
-  if (state.py > GAME.YMAX) { state.py = GAME.YMAX; state.vy = Math.min(0, state.vy) * 0.15; atEdge = true; }
-  const nearEdge = atEdge || Math.abs(state.px) > GAME.XB - 0.35 || state.py > GAME.YMAX - 0.35 || state.py < GAME.YMIN + 0.35;
-  state.boundaryWarn = nearEdge ? 0.22 : Math.max(0, state.boundaryWarn - dt);
-
-  // Collisions.
-  handleGates(prevS, prevPx, prevPy);
-  if (state.mode !== 'playing') return;
-  handleOrbs(prevS, prevPx, prevPy);
-  handleObstacles(prevS, prevPx, prevPy);
-  if (state.mode !== 'playing') return;
-
-  // Finish line takes priority over timer expiry on the same frame.
-  if (prevS < FINISH_S && state.s >= FINISH_S) {
-    state.s = FINISH_S;
-    state.flash = 1;
-    endRun('win');
+function togglePause() {
+  if (state.mode === 'paused') {
+    state.mode = state.pausedFrom || 'playing';
+    hud.setMode(state.mode);
+    input.keys.clear();
+    input.keyX = 0; input.keyY = 0;
+    input.x = 0; input.y = 0;
+    resetPointer();
+    lastFrame = performance.now();
+    audio.click();
     return;
   }
-
-  // Time crystal.
-  state.timeLeft -= dt;
-  if (state.timeLeft <= 0) {
-    state.timeLeft = 0;
-    endRun('time');
-    return;
-  }
-
-  // Decays.
-  state.flash = Math.max(0, state.flash - dt * 2.4);
-  state.shake = Math.max(0, state.shake - dt * 2.2);
-  state.damageFlash = Math.max(0, state.damageFlash - dt * 2.1);
-
-  if (state.goTimer > 0) {
-    state.goTimer -= dt;
-    if (state.goTimer <= 0) hideCountdown();
-  }
+  if (state.mode !== 'playing' && state.mode !== 'countdown') return;
+  state.pausedFrom = state.mode;
+  state.mode = 'paused';
+  resetPointer();
+  input.keys.clear();
+  input.keyX = 0; input.keyY = 0;
+  input.x = 0; input.y = 0;
+  hud.setMode('paused');
+  hud.setBest(state.best);
+  audio.click();
+  audio.update({ speed: 0, wind: 0, tilt: 0, active: false, time: state.time });
 }
 
-function updateResultMode(dt) {
-  state.speed += (0 - state.speed) * smoothK(2.4, dt);
-  state.boostAmt += (0 - state.boostAmt) * smoothK(4, dt);
-  state.shake = Math.max(0, state.shake - dt * 2.0);
-  state.flash = Math.max(0, state.flash - dt * 1.8);
-  state.damageFlash = Math.max(0, state.damageFlash - dt * 1.9);
-  state.joyX += (0 - state.joyX) * smoothK(6, dt);
-  state.joyY += (0 - state.joyY) * smoothK(6, dt);
-  if (!state.resultShown) {
-    state.resultDelay -= dt;
-    if (state.resultDelay <= 0) showResultModal();
-  }
-}
-
-// ============================================================
-// Main loop
-// ============================================================
-function tick(now) {
-  requestAnimationFrame(tick);
-  let dtRaw = (now - lastFrame) / 1000;
-  lastFrame = now;
-  if (!Number.isFinite(dtRaw) || dtRaw <= 0) dtRaw = 1 / 60;
-  // Keep game time close to real time even on slow software renderers.
-  dtRaw = Math.min(dtRaw, 0.3);
-  const dt = Math.min(dtRaw, 0.25);
-  state.time += dtRaw;
-
-  if (state.mode !== 'paused') state.worldTime += dt;
-
-  if (state.mode === 'menu') {
-    state.menuS += dt * 6.2;
-    if (state.menuS > 152) state.menuS = 8;
-    state.s = state.menuS;
-    state.px = Math.sin(state.worldTime * 0.21) * 2.3;
-    state.py = Math.cos(state.worldTime * 0.17) * 1.15;
-    state.joyX += (0 - state.joyX) * smoothK(5, dt);
-    state.joyY += (0 - state.joyY) * smoothK(5, dt);
-    state.flash = 0;
-    if (state.toastTime > 0) state.toastTime -= dt;
-    world.overlay.update(dtRaw, state.worldTime, state.joyX, state.joyY, 0, 0, false);
-    world.updateCamera(state.s, state.px, state.py, 0, 0, state.joyX, state.joyY, 0, 0, state.worldTime, 70);
-    world.updateAmbient(dt, state.worldTime, state.s, 6.2, 0);
-    dom.damage.classList.remove('show');
-    dom.boostTint.style.opacity = '0';
-  } else if (state.mode === 'countdown') {
-    computeInput(dt);
-    updateCountdown(dt);
-    if (state.mode === 'countdown' || state.mode === 'playing') {
-      state.boosting = false;
-      state.boostAmt += (0 - state.boostAmt) * smoothK(5, dt);
-      world.updateCamera(state.s, state.px, state.py, state.vx, state.vy, state.joyX, state.joyY, state.boostAmt, state.shake, state.worldTime, 72);
-      world.overlay.update(dtRaw, state.worldTime, state.joyX, state.joyY, 0, state.flash, true);
-      world.updateAmbient(dt, state.worldTime, state.s, state.speed, 0);
-      updateHUD();
-      updateMarker();
-      audio.update({ speed: state.speed, boost: 0, active: true, joyX: state.joyX, time: state.worldTime });
-    }
-  } else if (state.mode === 'playing') {
-    computeInput(dt);
-    updatePlaying(dt);
-    // updatePlaying can end the run; handle either outcome below.
-    if (state.mode === 'playing') {
-      world.updateCamera(state.s, state.px, state.py, state.vx, state.vy, state.joyX, state.joyY, state.boostAmt, state.shake, state.worldTime, 72);
-      world.overlay.update(dtRaw, state.worldTime, state.joyX, state.joyY, state.boostAmt, state.flash, true);
-      world.updateAmbient(dt, state.worldTime, state.s, state.speed, state.boostAmt);
-      updateHUD();
-      updateMarker();
-      if (state.toastTime > 0) {
-        state.toastTime -= dtRaw;
-        if (state.toastTime <= 0) dom.toast.classList.remove('show');
-      }
-      audio.update({ speed: state.speed, boost: state.boostAmt, active: true, joyX: state.joyX, time: state.worldTime });
-    } else {
-      renderResultFrame(dt, dtRaw);
-    }
-  } else if (state.mode === 'result') {
-    updateResultMode(dt);
-    renderResultFrame(dt, dtRaw);
-  } else if (state.mode === 'paused') {
-    audio.update({ speed: 0, boost: 0, active: false, joyX: 0, time: state.worldTime });
-  }
-
-  world.render();
-  // Adaptive pixel ratio: if software rendering struggles, ease the resolution down once.
-  adaptQuality(dtRaw);
-}
-
-function renderResultFrame(dt, dtRaw) {
-  world.updateCamera(state.s, state.px, state.py, state.vx, state.vy, state.joyX, state.joyY, state.boostAmt, state.shake, state.worldTime, 72);
-  world.overlay.update(dtRaw, state.worldTime, state.joyX, state.joyY, state.boostAmt, state.flash, false);
-  world.updateAmbient(dt, state.worldTime, state.s, state.speed, state.boostAmt);
-  updateHUD();
-  updateMarker();
-  audio.update({ speed: 0, boost: 0, active: false, joyX: 0, time: state.worldTime });
-}
-
-function adaptQuality(dtRaw) {
-  state.fpsAccum += dtRaw;
-  state.fpsSamples += 1;
-  if (state.fpsSamples >= 36) {
-    const avg = state.fpsAccum / state.fpsSamples;
-    state.fpsSamples = 0;
-    state.fpsAccum = 0;
-    const floor = state.software ? 0.68 : 0.8;
-    if (avg > 0.042 && state.dpr > floor) {
-      state.dpr = Math.max(floor, state.dpr - 0.18);
-      resize();
-    }
-  }
-}
-
-// ============================================================
-// Input
-// ============================================================
 function toggleMute() {
   state.muted = !state.muted;
   audio.init();
   audio.setMuted(state.muted);
-  storeMuted(state.muted);
-  document.body.classList.toggle('muted', state.muted);
+  hud.setMuted(state.muted);
+  try { localStorage.setItem(MUTE_KEY, state.muted ? '1' : '0'); } catch (e) { /* ignore */ }
+  audio.click();
 }
 
-function togglePause() {
-  if (state.mode === 'playing' || state.mode === 'countdown') pauseGame();
-  else if (state.mode === 'paused') resumeGame();
+function activateGyro() {
+  if (state.mode !== 'playing') return;
+  if (state.gyroTimer > 0 || state.gyroCooldown > 0) return;
+  state.gyroTimer = GAME.GYRO_TIME;
+  state.gyroFlash = 1;
+  state.shake = Math.max(state.shake, 0.3);
+  audio.gyro();
+  world.gyroPulse();
+  world.burst('gyro', state.px, state.py + 0.4, state.dist, 16, 0.9);
 }
 
-const GAME_KEYS = new Set([
-  'KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'ShiftLeft', 'ShiftRight',
-]);
+function triggerFall() {
+  if (state.mode !== 'playing') return;
+  state.mode = 'falling';
+  state.fallT = 0;
+  state.fallDir = state.roll >= 0 ? 1 : -1;
+  state.gyroTimer = 0;
+  state.shake = 1;
+  resetPointer();
+  hud.setMode('falling');
+  hud.toast('OVER THE LIMIT', 'danger', 'THE PLATFORM TIPS');
+  audio.fall();
+}
 
-window.addEventListener('keydown', (e) => {
-  const tag = (e.target && e.target.tagName) || '';
-  const typing = tag === 'INPUT' || tag === 'TEXTAREA';
+function triggerFinish() {
+  if (state.mode !== 'playing') return;
+  state.mode = 'finishing';
+  state.finishT = 0;
+  state.finishTime = state.runTime;
+  state.finishBonus = GAME.FINISH_BONUS;
+  state.gyroTimer = 0;
+  state.shake = Math.max(state.shake, 0.2);
+  resetPointer();
+  hud.setMode('finishing');
+  hud.hideBanner();
+  hud.sectorFlash('PRISM SPIRE', 'HORIZON REACHED', 'HOLD YOUR BALANCE');
+  world.burst('win', 0, 18, FINISH_DIST + 46, 70, 2.8);
+  world.burst('win', 0, 32, FINISH_DIST + 58, 46, 2.2);
+  audio.win();
+}
 
-  if (e.code === 'KeyM' && !e.repeat) {
-    toggleMute();
-    return;
+function endRun(win) {
+  const distanceScore = Math.floor(Math.min(state.dist, FINISH_DIST));
+  const score = distanceScore + state.shardPts + Math.floor(state.poisePts) + (win ? state.finishBonus : 0);
+  const isBest = score > state.best;
+  if (isBest) {
+    state.best = score;
+    writeBest(score);
   }
-
-  if (e.code === 'Escape') {
-    if (state.mode === 'paused') { e.preventDefault(); resumeGame(); }
-    else if (state.mode === 'playing' || state.mode === 'countdown') { pauseGame(); }
-    return;
-  }
-
-  if (e.code === 'KeyP' && !e.repeat) {
-    togglePause();
-    return;
-  }
-
-  if (e.code === 'Enter' && !e.repeat && !typing) {
-    if (state.mode === 'menu') { e.preventDefault(); startRun(); return; }
-    if (state.mode === 'paused') { e.preventDefault(); resumeGame(); return; }
-    if (state.mode === 'result' && state.resultShown) { e.preventDefault(); startRun(); return; }
-  }
-
-  if (GAME_KEYS.has(e.code) && (state.mode === 'playing' || state.mode === 'countdown')) {
-    e.preventDefault();
-    state.keys.add(e.code);
-  }
-});
-
-window.addEventListener('keyup', (e) => {
-  state.keys.delete(e.code);
-});
-
-window.addEventListener('blur', () => {
-  state.keys.clear();
-  state.touchBoost = false;
-  state.drag.active = false;
-  state.drag.x = 0;
-  state.drag.y = 0;
-  if (state.mode === 'playing' || state.mode === 'countdown') pauseGame();
-});
-
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden && (state.mode === 'playing' || state.mode === 'countdown')) pauseGame();
-});
-
-document.addEventListener('pointerlockchange', () => {
-  const locked = document.pointerLockElement === dom.canvas;
-  const wasLocked = state.locked;
-  state.locked = locked;
-  document.body.classList.toggle('locked', locked);
-  if (locked) {
-    state.drag.active = false;
-    state.drag.x = 0;
-    state.drag.y = 0;
-    state.mouseAcc.x = 0;
-    state.mouseAcc.y = 0;
-  } else if (wasLocked && (state.mode === 'playing' || state.mode === 'countdown')) {
-    pauseGame();
-  }
-});
-
-document.addEventListener('pointerlockerror', () => {
-  state.locked = false;
-  document.body.classList.remove('locked');
-});
-
-document.addEventListener('mousemove', (e) => {
-  if (!state.locked) return;
-  if (state.mode !== 'playing' && state.mode !== 'countdown') return;
-  const dx = clamp(e.movementX || 0, -100, 100);
-  const dy = clamp(e.movementY || 0, -100, 100);
-  state.mouseAcc.x = clamp(state.mouseAcc.x + dx * 0.0032, -1, 1);
-  state.mouseAcc.y = clamp(state.mouseAcc.y - dy * 0.0032, -1, 1);
-});
-
-// Drag steering (used on touch screens and whenever pointer lock is unavailable).
-dom.canvas.addEventListener('pointerdown', (e) => {
-  if (state.mode !== 'playing' && state.mode !== 'countdown') return;
-  if (state.locked && e.pointerType === 'mouse') return;
-  if (e.button !== undefined && e.pointerType === 'mouse' && e.button !== 0) return;
-  state.drag.active = true;
-  state.drag.id = e.pointerId;
-  state.drag.startX = e.clientX;
-  state.drag.startY = e.clientY;
-  state.drag.x = 0;
-  state.drag.y = 0;
-  state.drag.touch = e.pointerType !== 'mouse';
-  try {
-    dom.canvas.setPointerCapture(e.pointerId);
-  } catch {
-    /* ignore */
-  }
-  e.preventDefault();
-});
-
-dom.canvas.addEventListener('pointermove', (e) => {
-  if (!state.drag.active || e.pointerId !== state.drag.id) return;
-  if (state.drag.touch) {
-    const radius = Math.max(46, Math.min(window.innerWidth, window.innerHeight) * 0.2);
-    state.drag.x = clamp((e.clientX - state.drag.startX) / radius, -1, 1);
-    state.drag.y = clamp(-(e.clientY - state.drag.startY) / radius, -1, 1);
+  let subtitle;
+  if (win) {
+    if (state.shardCount === SHARDS.length) subtitle = 'Every shard, every gust, total mastery of the glass.';
+    else if (state.goldCount === GOLD_COUNT) subtitle = `Flawless balance — and you caught all ${GOLD_COUNT} radiant shards.`;
+    else if (state.hitCount === 0) subtitle = 'You reached the Spire without touching a single storm mine.';
+    else subtitle = 'You rode the prism current all the way to the Spire.';
   } else {
-    state.drag.x = clamp((e.clientX - state.drag.startX) / (window.innerWidth * 0.2), -1, 1);
-    state.drag.y = clamp(-(e.clientY - state.drag.startY) / (window.innerHeight * 0.26), -1, 1);
+    const pct = Math.round((state.dist / FINISH_DIST) * 100);
+    const where = `${Math.floor(state.dist)} m — ${pct}% of the way to the Spire`;
+    subtitle = `The storm tipped your platform at ${where}. Keep the bubble inside the ring.`;
   }
-});
-
-function endDrag(e) {
-  if (!state.drag.active) return;
-  if (e && e.pointerId !== undefined && e.pointerId !== state.drag.id) return;
-  state.drag.active = false;
-  state.drag.x = 0;
-  state.drag.y = 0;
-}
-dom.canvas.addEventListener('pointerup', endDrag);
-dom.canvas.addEventListener('pointercancel', endDrag);
-dom.canvas.addEventListener('lostpointercapture', endDrag);
-dom.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
-
-// Touch boost button.
-dom.boostBtn.addEventListener('pointerdown', (e) => {
-  e.preventDefault();
-  state.touchBoost = true;
-  dom.boostBtn.classList.add('active');
-  try { dom.boostBtn.setPointerCapture(e.pointerId); } catch { /* ignore */ }
-});
-function releaseTouchBoost(e) {
-  if (e) e.preventDefault();
-  state.touchBoost = false;
-  dom.boostBtn.classList.remove('active');
-}
-dom.boostBtn.addEventListener('pointerup', releaseTouchBoost);
-dom.boostBtn.addEventListener('pointercancel', releaseTouchBoost);
-dom.boostBtn.addEventListener('lostpointercapture', releaseTouchBoost);
-
-// Buttons.
-dom.startBtn.addEventListener('click', () => startRun());
-dom.retryBtn.addEventListener('click', () => startRun());
-dom.resumeBtn.addEventListener('click', () => resumeGame());
-dom.pauseRestartBtn.addEventListener('click', () => { dom.pause.classList.add('is-hidden'); startRun(); });
-dom.pauseMenuBtn.addEventListener('click', () => goMenu());
-dom.resultMenuBtn.addEventListener('click', () => goMenu());
-dom.pauseBtn.addEventListener('click', () => pauseGame());
-dom.muteBtn.addEventListener('click', () => toggleMute());
-
-// ============================================================
-// Resize
-// ============================================================
-function resize() {
-  const w = Math.max(320, window.innerWidth);
-  const h = Math.max(320, window.innerHeight);
-  const maxDpr = state.software ? 0.85 : w < 800 ? 1.5 : 1.6;
-  const dpr = Math.min(state.dpr || window.devicePixelRatio || 1, maxDpr);
-  if (world) world.resize(w, h, dpr);
+  state.result = {
+    win,
+    score,
+    isBest,
+    best: state.best,
+    distance: Math.min(state.dist, FINISH_DIST),
+    shards: state.shardCount,
+    gold: state.goldCount,
+    bestChain: state.bestChain || 1,
+    poisePts: Math.floor(state.poisePts),
+    shardPts: state.shardPts,
+    finishBonus: win ? state.finishBonus : 0,
+    time: win ? state.finishTime : state.runTime,
+    hits: state.hitCount,
+    subtitle,
+  };
+  state.mode = 'result';
+  hud.setMode('result');
+  hud.setBest(state.best, isBest);
+  hud.showResult(state.result);
+  audio.update({ speed: 0, wind: 0, tilt: 0, active: false, time: state.time });
 }
 
-window.addEventListener('resize', resize);
-window.addEventListener('orientationchange', () => setTimeout(resize, 120));
+// ---------------- Simulation ----------------
+function onSectorChange(index) {
+  const sec = SECTORS[index];
+  hud.sectorFlash(`SECTOR 0${sec.id}`, sec.name, 'HOLD THE GLASS STEADY');
+  hud.toast(`SECTOR 0${sec.id} // ${sec.name}`, 'info', index === 2 ? 'STORM-FORCE GUSTS INBOUND' : 'WINDS ARE PICKING UP');
+  audio.sector();
+}
 
-// ============================================================
-// Boot
-// ============================================================
-async function boot() {
-  try {
-    await Promise.race([document.fonts.ready, new Promise((resolve) => setTimeout(resolve, 2000))]);
-  } catch {
-    /* fall back to system fonts */
+function updateGusts(dt) {
+  if (state.activeGust) {
+    const ag = state.activeGust;
+    ag.t += dt;
+    if (ag.t >= ag.g.dur) state.activeGust = null;
+  }
+  if (!state.activeGust) {
+    for (const g of GUSTS) {
+      if (!state.gustStarted[g.id] && state.dist >= g.s) {
+        state.gustStarted[g.id] = 1;
+        state.activeGust = { g, t: 0 };
+        audio.gustHit();
+        state.shake = Math.max(state.shake, 0.42);
+        break;
+      }
+    }
+  }
+  let nextWarn = null;
+  let bestD = Infinity;
+  for (const g of GUSTS) {
+    if (state.gustStarted[g.id]) continue;
+    const d = g.s - state.dist;
+    if (d > 0 && d <= GAME.GUST_WARN_DIST && d < bestD) {
+      bestD = d;
+      nextWarn = g;
+    }
+  }
+  state.warnGust = nextWarn;
+  if (nextWarn && !state.gustWarned[nextWarn.id]) {
+    state.gustWarned[nextWarn.id] = 1;
+    audio.gustWarn();
+    state.shake = Math.max(state.shake, 0.12);
+  }
+}
+
+function collectShard(sh) {
+  state.shardFlags[sh.id] = 1;
+  state.chain = Math.min(CHAIN_MAX, state.chain + 1);
+  state.chainTimer = CHAIN_WINDOW;
+  state.bestChain = Math.max(state.bestChain, state.chain);
+  const base = SHARD_POINTS * (sh.gold ? 2 : 1);
+  const pts = base * state.chain;
+  state.shardPts += pts;
+  state.shardCount++;
+  if (sh.gold) state.goldCount++;
+  audio[sh.gold ? 'goldShard' : 'shard'](state.chain);
+  world.burst(sh.gold ? 'gold' : 'shard', sh.x, sh.y, sh.s, sh.gold ? 24 : 13, sh.gold ? 1.3 : 1);
+  hud.pickup(`+${pts}`, `${sh.gold ? 'RADIANT ×2 · ' : 'LIGHT SHARD · '}CHAIN ×${state.chain}`, sh.gold);
+  state.shake = Math.max(state.shake, 0.1);
+}
+
+function hitMine(m) {
+  state.mineFlags[m.id] = 1;
+  state.hitCount++;
+  const dx = m.x - state.px;
+  const dy = m.y - state.py;
+  const sx = Math.abs(dx) > 0.3 ? Math.sign(dx) : (Math.random() < 0.5 ? -1 : 1);
+  const sy = Math.abs(dy) > 0.3 ? Math.sign(dy) : (Math.random() < 0.5 ? -1 : 1);
+  state.rollVel += -sx * GAME.MINE_KICK_ROLL;
+  state.pitchVel += -sy * GAME.MINE_KICK_PITCH;
+  state.chain = 0;
+  state.chainTimer = 0;
+  state.shake = 1;
+  audio.mine();
+  world.burst('mine', m.x, m.y, m.s, 28, 1.35);
+  hud.toast('STORM MINE', 'danger', 'KICKED OFF BALANCE · CHAIN LOST');
+}
+
+function stepSim(dt) {
+  state.time += dt;
+  state.runTime += dt;
+
+  // Gyro timers.
+  if (state.gyroTimer > 0) {
+    state.gyroTimer -= dt;
+    if (state.gyroTimer <= 0) {
+      state.gyroTimer = 0;
+      state.gyroCooldown = GAME.GYRO_COOLDOWN;
+    }
+  } else if (state.gyroCooldown > 0) {
+    state.gyroCooldown = Math.max(0, state.gyroCooldown - dt);
+    if (state.gyroCooldown === 0) {
+      audio.gyroReady();
+      hud.gyroReadyFlash();
+    }
   }
 
-  try {
-    renderer = new THREE.WebGLRenderer({
-      canvas: dom.canvas,
-      antialias: true,
-      alpha: false,
-      stencil: false,
-      powerPreference: 'high-performance',
-    });
-  } catch (err) {
-    console.error('WebGL initialization failed', err);
-    dom.loading.innerHTML = '<span style="max-width:420px;text-align:center;line-height:2">WEBGL COULD NOT START<br/>ENABLE HARDWARE ACCELERATION OR TRY ANOTHER BROWSER</span>';
+  // Sector transitions.
+  const secIdx = sectorIndexAt(state.dist);
+  if (secIdx !== state.sectorIndex) {
+    state.sectorIndex = secIdx;
+    onSectorChange(secIdx);
+  }
+
+  updateGusts(dt);
+
+  const gyroOn = state.gyroTimer > 0;
+  const windScale = gyroOn ? GAME.GYRO_WIND_SCALE : 1;
+
+  // Wind = active gust envelope + deterministic turbulence.
+  let env = 0;
+  let gwx = 0;
+  let gwy = 0;
+  if (state.activeGust) {
+    const ag = state.activeGust;
+    const g = ag.g;
+    env = smooth01(Math.min(1, ag.t / GAME.GUST_RAMP_IN)) * smooth01(Math.min(1, (g.dur - ag.t) / GAME.GUST_RAMP_OUT));
+    gwx = g.wx;
+    gwy = g.wy;
+  }
+  state.gustEnv = env;
+  const turbAmp = SECTORS[state.sectorIndex].turbulence;
+  const tx = (Math.sin(state.time * 5.3) * 0.55 + Math.sin(state.time * 8.9 + 1.2) * 0.3 + Math.sin(state.time * 13.7 + 0.4) * 0.15) * turbAmp;
+  const ty = (Math.sin(state.time * 4.7 + 2.1) * 0.5 + Math.sin(state.time * 9.3 + 0.3) * 0.3 + Math.sin(state.time * 14.9 + 1.7) * 0.15) * turbAmp;
+  state.windX = (gwx * env + tx) * windScale;
+  state.windY = (gwy * env + ty) * windScale;
+
+  // Forward speed eases toward the sector pace.
+  const targetSpeed = speedAt(state.dist);
+  state.speed += (targetSpeed - state.speed) * (1 - Math.exp(-2.2 * dt));
+
+  // Angular dynamics: spring toward (stick + wind) equilibrium.
+  const eqRoll = (input.x * GAME.STICK_MAX + state.windX) * DEG2RAD;
+  const eqPitch = (-input.y * GAME.STICK_MAX + state.windY) * DEG2RAD;
+  let aRoll = GAME.K * (eqRoll - state.roll) - GAME.DAMP * state.rollVel;
+  let aPitch = GAME.K * (eqPitch - state.pitch) - GAME.DAMP * state.pitchVel;
+  if (gyroOn) {
+    aRoll += -GAME.GYRO_K * state.roll - GAME.GYRO_DAMP * state.rollVel;
+    aPitch += -GAME.GYRO_K * state.pitch - GAME.GYRO_DAMP * state.pitchVel;
+  }
+  state.rollVel = clamp(state.rollVel + aRoll * dt, -7, 7);
+  state.pitchVel = clamp(state.pitchVel + aPitch * dt, -7, 7);
+  state.roll += state.rollVel * dt;
+  state.pitch += state.pitchVel * dt;
+
+  // Glide: roll steers sideways, pitch changes altitude.
+  state.dist += state.speed * dt;
+  state.px += Math.sin(state.roll) * GAME.LATERAL_GAIN * dt;
+  state.py += Math.sin(state.pitch) * GAME.VERTICAL_GAIN * dt;
+
+  // Soft corridor edges (invisible wind walls).
+  if (state.px > MAX_X) state.px += (MAX_X - state.px) * Math.min(1, 4.5 * dt);
+  else if (state.px < -MAX_X) state.px += (-MAX_X - state.px) * Math.min(1, 4.5 * dt);
+  if (state.py > MAX_Y) state.py += (MAX_Y - state.py) * Math.min(1, 4.5 * dt);
+  else if (state.py < MIN_Y) state.py += (MIN_Y - state.py) * Math.min(1, 4.5 * dt);
+  state.edgeWarnCd = Math.max(0, state.edgeWarnCd - dt);
+  if (state.edgeWarnCd === 0 && (Math.abs(state.px) > MAX_X - 1.6 || state.py > MAX_Y - 1.2 || state.py < MIN_Y + 1.2)) {
+    state.edgeWarnCd = 5;
+    hud.toast('EDGE OF THE CURRENT', 'warn', 'STEER BACK TO THE LANE');
+  }
+
+  // Tilt / fall tracking.
+  const tiltRad = Math.hypot(state.roll, state.pitch);
+  state.tiltDeg = tiltRad * RAD2DEG;
+  state.danger = clamp((state.tiltDeg - 11) / (GAME.FALL_TILT - 11), 0, 1);
+  if (state.tiltDeg > GAME.FALL_TILT) state.fallTimer += dt;
+  else state.fallTimer = Math.max(0, state.fallTimer - dt * 2.4);
+  state.fallFrac = clamp(state.fallTimer / GAME.FALL_TIME, 0, 1);
+
+  // Chain timeout.
+  if (state.chain > 0) {
+    state.chainTimer -= dt;
+    if (state.chainTimer <= 0) {
+      state.chain = 0;
+      state.chainTimer = 0;
+      audio.chainLost();
+    }
+  }
+
+  // Poise bonus for keeping the platform calm.
+  if (state.tiltDeg < GAME.POISE_TILT) {
+    state.poiseTime += dt;
+    state.poisePts += GAME.POISE_RATE * dt;
+  }
+
+  // Shard & mine interactions. Tested across a generous window along s so a
+  // fast frame can never tunnel past a pickup or a mine between two steps.
+  for (const sh of SHARDS) {
+    if (state.shardFlags[sh.id] !== 0) continue;
+    const d = sh.s - state.dist;
+    if (d < -2.4) {
+      state.shardFlags[sh.id] = 2;
+    } else if (d <= 0.9 && Math.hypot(sh.x - state.px, sh.y - state.py) < GAME.SHARD_RADIUS) {
+      collectShard(sh);
+    }
+  }
+  for (const m of MINES) {
+    if (state.mineFlags[m.id] !== 0) continue;
+    const d = m.s - state.dist;
+    if (d < -2.4) {
+      state.mineFlags[m.id] = 2;
+    } else if (d <= 0.9 && Math.hypot(m.x - state.px, m.y - state.py) < GAME.MINE_RADIUS) {
+      hitMine(m);
+    }
+  }
+
+  state.score = Math.floor(state.dist) + state.shardPts + Math.floor(state.poisePts);
+
+  // End conditions.
+  if (state.fallFrac >= 1) {
+    triggerFall();
     return;
   }
-
-  renderer.setClearColor(0x07031c, 1);
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.12;
-  renderer.outputColorSpace = THREE.SRGBColorSpace;
-  renderer.autoClear = false;
-
-  // Detect CPU rasterisers (SwiftShader / llvmpipe) and start at a lighter
-  // internal resolution. Gameplay timing is frame-rate independent.
-  let gpuName = '';
-  try {
-    const gl = renderer.getContext();
-    const dbg = gl.getExtension('WEBGL_debug_renderer_info');
-    gpuName = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)) : '';
-  } catch {
-    /* ignore */
+  if (state.dist >= FINISH_DIST) {
+    triggerFinish();
   }
-  state.software = /swiftshader|llvmpipe|software|softpipe|basic render/i.test(gpuName);
-  state.dpr = state.software ? 0.85 : Math.min(window.devicePixelRatio || 1, 1.6);
+}
 
-  // Touch capability detection for UI + boost button.
-  const isTouch = (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) || (navigator.maxTouchPoints > 0 && 'ontouchstart' in window);
-  if (isTouch) document.body.classList.add('touch');
+function stepCountdown(dt) {
+  state.time += dt;
+  state.countT -= dt;
+  state.shake = Math.max(0, state.shake - state.shake * 4 * dt);
+  const n = Math.max(1, Math.ceil(state.countT / GAME.COUNT_STEP));
+  if (n !== state.countLast && state.countT > 0) {
+    state.countLast = n;
+    const sub = n === 3 ? 'STEADY THE PLATFORM' : n === 2 ? 'GRIP THE GLASS JOYSTICK' : 'EYES ON THE SPIRE';
+    hud.countdown(String(n), sub);
+    audio.countdownTick(false);
+  }
+  if (state.countT <= 0) startPlaying();
+}
 
-  state.muted = loadMuted();
-  audio.muted = state.muted;
-  document.body.classList.toggle('muted', state.muted);
-  refreshBestLabel();
+function stepFalling(dt) {
+  state.time += dt;
+  state.fallT = Math.min(1, state.fallT + dt / 1.15);
+  state.speed *= Math.exp(-3.5 * dt);
+  state.dist += state.speed * dt * 0.45;
+  if (state.fallT >= 1) endRun(false);
+  else updateHudFrame();
+}
 
-  world = createWorld(renderer);
-  resize();
-  window.__GJ__ = { state, world, renderer, audio };
+function stepFinishing(dt) {
+  state.time += dt;
+  state.finishT += dt;
+  state.speed *= Math.exp(-1.9 * dt);
+  state.dist += state.speed * dt;
+  // Auto-level the platform while gliding to a stop at the Spire.
+  const aRoll = 16 * (0 - state.roll) - 7 * state.rollVel;
+  const aPitch = 16 * (0 - state.pitch) - 7 * state.pitchVel;
+  state.rollVel += aRoll * dt;
+  state.pitchVel += aPitch * dt;
+  state.roll += state.rollVel * dt;
+  state.pitch += state.pitchVel * dt;
+  state.px += (0 - state.px) * Math.min(1, 1.2 * dt);
+  state.py += (0 - state.py) * Math.min(1, 1.2 * dt);
+  state.tiltDeg = Math.hypot(state.roll, state.pitch) * RAD2DEG;
+  state.danger *= Math.exp(-3 * dt);
+  state.fallFrac = 0;
+  state.finishFlare = Math.min(1, state.finishT / 1.1);
+  const cineTarget = Math.min(1, state.finishT / 1.1) * 0.27;
+  state.camLookUp += (cineTarget - state.camLookUp) * Math.min(1, 3 * dt);
+  if (state.finishT >= 1.95) endRun(true);
+  else updateHudFrame();
+}
 
-  // Initialize title-screen attract state.
-  world.resetRun();
-  world.overlay.setLayout('menu');
-  state.mode = 'menu';
-  state.s = 10;
-  state.menuS = 10;
-  state.px = 0;
-  state.py = 0;
-  world.updateCamera(state.s, 0, 0, 0, 0, 0, 0, 0, 0, 0, 70);
-  world.updateAmbient(0.016, 0, state.s, 6.2, 0);
+function substepPlaying(dt) {
+  let remaining = dt;
+  let guard = 0;
+  while (remaining > 1e-5 && guard++ < 12) {
+    const h = Math.min(1 / 60, remaining);
+    stepSim(h);
+    remaining -= h;
+    if (state.mode !== 'playing') break;
+  }
+}
 
-  lastFrame = performance.now();
-  requestAnimationFrame((t) => {
-    lastFrame = t;
-    tick(t);
-    requestAnimationFrame(() => dom.loading.classList.add('done'));
+// ---------------- Autopilot (debug / verification) ----------------
+function applyAutopilot() {
+  if (state.mode !== 'playing') return;
+  // Follow the line of upcoming shards with a look-ahead "carrot" so the turn
+  // into a slalom starts early, the way a careful human flies the course.
+  const ahead = [];
+  for (const sh of SHARDS) {
+    if (state.shardFlags[sh.id] !== 0) continue;
+    if (sh.s > state.dist - 1.5) ahead.push(sh);
+    if (ahead.length >= 5) break;
+  }
+  const look = Math.max(13, state.speed * 0.6);
+  const sL = state.dist + look;
+  let tx = 0;
+  let ty = 0;
+  if (ahead.length > 0 && sL <= ahead[0].s) {
+    // Between the deck's current position and the first shard ahead.
+    const t = clamp((sL - state.dist) / Math.max(2, ahead[0].s - state.dist), 0, 1);
+    tx = state.px + (ahead[0].x - state.px) * t;
+    ty = state.py + (ahead[0].y - state.py) * t;
+  } else if (ahead.length > 0) {
+    // Interpolate along the polyline of upcoming shards.
+    let a = ahead[0];
+    let b = ahead[0];
+    for (let i = 0; i < ahead.length - 1 && ahead[i].s <= sL; i++) {
+      a = ahead[i];
+      b = ahead[i + 1];
+    }
+    const t = a === b ? 0 : clamp((sL - a.s) / Math.max(1, b.s - a.s), 0, 1);
+    tx = a.x + (b.x - a.x) * t;
+    ty = a.y + (b.y - a.y) * t;
+  }
+  // Sidestep any storm mine sitting on the carrot line.
+  for (const m of MINES) {
+    if (state.mineFlags[m.id] !== 0) continue;
+    const dm = m.s - state.dist;
+    if (dm < 4 || dm > look + 16) continue;
+    const t = clamp((m.s - state.dist) / look, 0, 1.4);
+    const lx = state.px + (tx - state.px) * t;
+    const ly = state.py + (ty - state.py) * t;
+    const dx = lx - m.x;
+    const dy = ly - m.y;
+    const dl = Math.hypot(dx, dy);
+    if (dl < 3.0) {
+      const nx = dl > 0.05 ? dx / dl : 0;
+      const ny = dl > 0.05 ? dy / dl : (m.y > 0 ? -1 : 1);
+      tx = clamp(tx + nx * (3.2 - dl), -6.9, 6.9);
+      ty = clamp(ty + ny * (3.2 - dl), -3.4, 4.8);
+    }
+  }
+  const T = Math.max(0.3, look / Math.max(18, state.speed));
+  const wantVx = clamp((tx - state.px) / T, -5.6, 5.6);
+  const wantVy = clamp((ty - state.py) / T, -4.2, 4.2);
+  const wantRoll = clamp(Math.asin(clamp(wantVx / GAME.LATERAL_GAIN, -0.6, 0.6)), -0.26, 0.26);
+  const wantPitch = clamp(Math.asin(clamp(wantVy / GAME.VERTICAL_GAIN, -0.6, 0.6)), -0.21, 0.21);
+  // PD command on the total equilibrium angle (clamped inside the fall limit),
+  // then compensate for the wind. This keeps the autopilot's tilt statistics
+  // well inside the 28° safe envelope.
+  const SAFE_EQ = 22;
+  const rDeg = state.roll * RAD2DEG;
+  const pDeg = state.pitch * RAD2DEG;
+  const rvDeg = state.rollVel * RAD2DEG;
+  const pvDeg = state.pitchVel * RAD2DEG;
+  const wRollDeg = wantRoll * RAD2DEG;
+  const wPitchDeg = wantPitch * RAD2DEG;
+  const eqRollDeg = clamp(wRollDeg + (wRollDeg - rDeg) * 0.9 - rvDeg * 0.2, -SAFE_EQ, SAFE_EQ);
+  const eqPitchDeg = clamp(wPitchDeg + (wPitchDeg - pDeg) * 0.9 - pvDeg * 0.2, -SAFE_EQ, SAFE_EQ);
+  input.x = clamp((eqRollDeg - state.windX) / GAME.STICK_MAX, -1, 1);
+  input.y = clamp(-(eqPitchDeg - state.windY) / GAME.STICK_MAX, -1, 1);
+  // Respect the same unit-circle limit as a touch/mouse drag, so a successful
+  // autopilot run proves the course is clearable with the most limited input.
+  const mag = Math.hypot(input.x, input.y);
+  if (mag > 1) {
+    input.x /= mag;
+    input.y /= mag;
+  }
+  if (state.tiltDeg > 23 && state.fallTimer > 0.04 && state.gyroCooldown === 0 && state.gyroTimer === 0) {
+    activateGyro();
+  }
+}
+
+// ---------------- Cinematic / menu stick demo ----------------
+function updateInput(dt) {
+  if (state.mode !== 'playing') {
+    const rate = 1 - Math.exp(-10 * dt);
+    input.x += (0 - input.x) * rate;
+    input.y += (0 - input.y) * rate;
+    return;
+  }
+  if (auto.enabled) return; // autopilot sets input.x / input.y directly
+  let tx = 0;
+  let ty = 0;
+  let rate = 9.5;
+  if (input.pointerActive) {
+    tx = input.vecX;
+    ty = input.vecY;
+    rate = 16;
+  } else if (input.keyX !== 0 || input.keyY !== 0) {
+    tx = input.keyX;
+    ty = input.keyY;
+  } else {
+    rate = 11;
+  }
+  const k = 1 - Math.exp(-rate * dt);
+  input.x += (tx - input.x) * k;
+  input.y += (ty - input.y) * k;
+}
+
+function updateHudFrame() {
+  const gyroActive = state.gyroTimer > 0;
+  const gyroReady = state.gyroCooldown <= 0 && !gyroActive;
+  let gustInfo = null;
+  if (state.mode === 'playing') {
+    if (state.activeGust) {
+      const g = state.activeGust.g;
+      gustInfo = { phase: 'active', name: g.name, dirText: g.dirText, arrowDeg: g.arrowDeg };
+    } else if (state.warnGust) {
+      const g = state.warnGust;
+      gustInfo = { phase: 'warn', name: g.name, dirText: g.dirText, arrowDeg: g.arrowDeg };
+    }
+  }
+  hud.update({
+    dist: state.dist,
+    speed: state.speed,
+    score: state.score,
+    chain: state.chain,
+    chainFrac: state.chain > 0 ? state.chainTimer / CHAIN_WINDOW : 0,
+    tiltDeg: state.tiltDeg,
+    rollDeg: state.roll * RAD2DEG,
+    pitchDeg: state.pitch * RAD2DEG,
+    danger: state.mode === 'playing' || state.mode === 'falling' ? state.danger : 0,
+    fallFrac: state.mode === 'playing' ? state.fallFrac : 0,
+    windX: state.mode === 'playing' ? state.windX : 0,
+    windY: state.mode === 'playing' ? state.windY : 0,
+    sectorIndex: state.sectorIndex,
+    gust: gustInfo,
+    gyro: {
+      active: gyroActive,
+      ready: gyroReady,
+      cooldown: state.gyroCooldown,
+      cooldownFrac: state.gyroCooldown / GAME.GYRO_COOLDOWN,
+    },
+    gyroFlash: state.gyroFlash,
   });
 }
 
-boot();
+// ---------------- Input events ----------------
+function hideHintOnce() {
+  if (!input.hintHidden) {
+    input.hintHidden = true;
+    hud.hideHint();
+  }
+}
+
+function updateKeyVector() {
+  let x = 0;
+  let y = 0;
+  const k = input.keys;
+  if (k.has('KeyA') || k.has('ArrowLeft')) x -= 1;
+  if (k.has('KeyD') || k.has('ArrowRight')) x += 1;
+  if (k.has('KeyW') || k.has('ArrowUp')) y += 1;
+  if (k.has('KeyS') || k.has('ArrowDown')) y -= 1;
+  input.keyX = x;
+  input.keyY = y;
+}
+
+const GAME_KEYS = new Set([
+  'KeyA', 'KeyD', 'KeyW', 'KeyS', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown',
+  'Space', 'Escape', 'KeyP', 'KeyM', 'KeyR', 'Enter',
+]);
+
+window.addEventListener('keydown', (e) => {
+  if (!GAME_KEYS.has(e.code)) return;
+  if (e.target && /INPUT|TEXTAREA/.test(e.target.tagName)) return;
+  // Don't swallow Enter/Space on focused buttons (let click handlers run), except during play.
+  const onButton = e.target && e.target.tagName === 'BUTTON';
+  if (onButton && (e.code === 'Space' || e.code === 'Enter')) return;
+  e.preventDefault();
+
+  if (e.code === 'Escape' || e.code === 'KeyP') {
+    if (!e.repeat) togglePause();
+    return;
+  }
+  if (e.code === 'KeyM') {
+    if (!e.repeat) toggleMute();
+    return;
+  }
+  if (e.code === 'KeyR') {
+    if (!e.repeat && (state.mode === 'playing' || state.mode === 'paused' || state.mode === 'countdown')) startRun();
+    return;
+  }
+  if (e.code === 'Enter') {
+    if (e.repeat) return;
+    if (state.mode === 'menu' || state.mode === 'result') startRun();
+    else if (state.mode === 'paused') togglePause();
+    return;
+  }
+  if (e.code === 'Space') {
+    if (!e.repeat && state.mode === 'playing') {
+      activateGyro();
+      hideHintOnce();
+    }
+    return;
+  }
+  // Steering keys.
+  input.keys.add(e.code);
+  updateKeyVector();
+  if (state.mode === 'playing') hideHintOnce();
+});
+
+window.addEventListener('keyup', (e) => {
+  if (!GAME_KEYS.has(e.code)) return;
+  input.keys.delete(e.code);
+  updateKeyVector();
+});
+
+window.addEventListener('blur', () => {
+  input.keys.clear();
+  updateKeyVector();
+  resetPointer();
+  if (state.mode === 'playing') togglePause();
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && state.mode === 'playing') togglePause();
+});
+
+// Pointer drag = physical joystick deflection.
+canvas.addEventListener('pointerdown', (e) => {
+  if (state.mode !== 'playing') return;
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  e.preventDefault();
+  audio.init();
+  input.pointerActive = true;
+  input.pointerId = e.pointerId;
+  input.pointerType = e.pointerType || 'mouse';
+  input.originX = e.clientX;
+  input.originY = e.clientY;
+  input.vecX = 0;
+  input.vecY = 0;
+  input.dragScreenX = 0;
+  input.dragScreenY = 0;
+  try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+  hud.showDragRing(e.clientX, e.clientY);
+  hideHintOnce();
+});
+
+canvas.addEventListener('pointermove', (e) => {
+  if (!input.pointerActive || e.pointerId !== input.pointerId) return;
+  e.preventDefault();
+  const radius = input.pointerType === 'touch' ? 64 : 96;
+  let dx = e.clientX - input.originX;
+  let dy = e.clientY - input.originY;
+  const len = Math.hypot(dx, dy);
+  if (len > radius) {
+    // Slide the virtual pivot so the stick can be re-steered without lifting.
+    const nx = dx / len;
+    const ny = dy / len;
+    input.originX = e.clientX - nx * radius;
+    input.originY = e.clientY - ny * radius;
+    dx = nx * radius;
+    dy = ny * radius;
+  }
+  input.vecX = dx / radius;
+  input.vecY = -dy / radius; // screen up = stick forward
+  input.dragScreenX = dx;
+  input.dragScreenY = dy;
+  hud.moveDragRing(dx, dy);
+});
+
+function releasePointer(e) {
+  if (!input.pointerActive) return;
+  if (e && e.pointerId !== undefined && e.pointerId !== input.pointerId) return;
+  try { canvas.releasePointerCapture(input.pointerId); } catch (err) { /* ignore */ }
+  resetPointer();
+}
+canvas.addEventListener('pointerup', releasePointer);
+canvas.addEventListener('pointercancel', releasePointer);
+canvas.addEventListener('lostpointercapture', releasePointer);
+canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+window.addEventListener('resize', () => {
+  world.resize(window.innerWidth, window.innerHeight);
+});
+
+// ---------------- World view ----------------
+const view = {
+  mode: 'menu', time: 0, dist: 0, px: 0, py: 0, roll: 0, pitch: 0,
+  stickX: 0, stickY: 0, menuStickX: 0, menuStickY: 0,
+  speed: 0, danger: 0, gyroFlash: 0, shake: 0,
+  fallT: 0, fallRollExtra: 0, fallPitchExtra: 0, camLookUp: 0,
+  shardFlags: state.shardFlags, mineFlags: state.mineFlags,
+  gustStrength: 0, gustWx: 0, gustWy: 0, finishFlare: 0,
+};
+
+function updateWorld(dt) {
+  const attract = state.mode === 'menu';
+  const fallT = state.fallT;
+  const fallE = smooth01(fallT);
+  view.mode = state.mode;
+  view.time = state.time;
+  view.dist = state.dist;
+  view.px = state.px;
+  view.py = state.py;
+  view.roll = state.roll;
+  view.pitch = state.pitch;
+  view.stickX = input.x;
+  view.stickY = input.y;
+  view.menuStickX = attract ? Math.sin(state.time * 0.85) * 0.42 + Math.sin(state.time * 2.3) * 0.07 : 0;
+  view.menuStickY = attract ? Math.cos(state.time * 0.62) * 0.3 + Math.sin(state.time * 1.7) * 0.05 : 0;
+  view.speed = state.mode === 'menu' || state.mode === 'countdown' ? 0 : state.speed;
+  view.danger = state.mode === 'playing' || state.mode === 'falling' ? state.danger : state.mode === 'result' && state.result && !state.result.win ? 0.85 : 0;
+  view.gyroFlash = state.gyroFlash;
+  view.shake = state.shake;
+  view.fallT = state.mode === 'falling' || (state.mode === 'result' && state.result && !state.result.win) ? fallT : 0;
+  const tipDir = state.fallDir || 1;
+  view.fallRollExtra = state.mode === 'falling' || (state.mode === 'result' && state.result && !state.result.win) ? tipDir * fallE * 1.35 : 0;
+  view.fallPitchExtra = state.mode === 'falling' || (state.mode === 'result' && state.result && !state.result.win) ? -fallE * 0.5 : 0;
+  view.camLookUp = state.camLookUp;
+  view.finishFlare = state.finishFlare;
+  view.shardFlags = state.shardFlags;
+  view.mineFlags = state.mineFlags;
+
+  // Wind FX for speed lines / gust streaks.
+  let gStrength = 0;
+  let gwx = 0;
+  let gwy = 0;
+  if (state.mode === 'playing' && state.activeGust) {
+    gStrength = state.gustEnv;
+    gwx = state.activeGust.g.wx;
+    gwy = state.activeGust.g.wy;
+  } else if (state.mode === 'playing' && state.warnGust) {
+    gStrength = 0.16 + 0.07 * Math.sin(state.time * 8);
+    gwx = state.warnGust.wx;
+    gwy = state.warnGust.wy;
+  }
+  view.gustStrength = gStrength;
+  view.gustWx = gwx;
+  view.gustWy = gwy;
+
+  world.update(Math.max(0, dt), state.time, view);
+}
+
+// ---------------- Main loop ----------------
+let lastFrame = performance.now();
+let firstFrame = true;
+
+function frame(now) {
+  requestAnimationFrame(frame);
+  const rawDt = clamp((now - lastFrame) / 1000, 0.0001, 0.1);
+  lastFrame = now;
+
+  if (state.mode === 'paused') return;
+
+  updateInput(rawDt);
+
+  if (state.mode === 'countdown') {
+    stepCountdown(rawDt);
+  } else if (state.mode === 'playing') {
+    if (auto.enabled) applyAutopilot();
+    substepPlaying(rawDt);
+    if (state.mode === 'playing' && state.goT > 0) {
+      state.goT -= rawDt;
+      if (state.goT <= 0) hud.hideCountdown();
+    }
+  } else if (state.mode === 'falling') {
+    stepFalling(rawDt);
+  } else if (state.mode === 'finishing') {
+    stepFinishing(rawDt);
+  } else if (state.mode === 'menu' || state.mode === 'result') {
+    state.time += rawDt;
+  }
+
+  // Shake & flash decay (frame level).
+  state.shake = Math.max(0, state.shake * Math.exp(-4.4 * rawDt) - 0.01 * rawDt);
+  state.gyroFlash = Math.max(0, state.gyroFlash - rawDt * 1.9);
+
+  if (state.mode === 'countdown' || state.mode === 'playing' || state.mode === 'falling' || state.mode === 'finishing') {
+    updateHudFrame();
+  }
+
+  updateWorld(state.mode === 'paused' ? 0 : rawDt);
+  world.render();
+
+  // Ambience.
+  let windFx = 0;
+  if (state.mode === 'playing') windFx = clamp(state.gustEnv * 0.85 + (state.warnGust ? 0.18 : 0), 0, 1);
+  audio.update({
+    speed: state.mode === 'playing' || state.mode === 'finishing' || state.mode === 'falling' ? state.speed : 0,
+    wind: windFx,
+    tilt: clamp(state.tiltDeg / GAME.FALL_TILT, 0, 1.2),
+    active: state.mode === 'playing' || state.mode === 'finishing' || state.mode === 'falling',
+    time: state.time,
+  });
+
+  if (firstFrame) {
+    firstFrame = false;
+    hud.hideLoading();
+  }
+}
+
+// ---------------- Init ----------------
+world.resize(window.innerWidth, window.innerHeight);
+hud.setMode('menu');
+hud.hideLoading();
+state.mode = 'menu';
+requestAnimationFrame(frame);
+
+// ---------------- Debug / test hooks ----------------
+window.__GJ__ = {
+  state,
+  input,
+  world,
+  track: { SHARDS, MINES, GUSTS, SECTORS, FINISH_DIST, GOLD_COUNT },
+  game: GAME,
+  start: startRun,
+  menu: goMenu,
+  pause: togglePause,
+  gyro: activateGyro,
+  info: () => world.getInfo(),
+  setAuto(on) { auto.enabled = !!on; },
+  skipCountdown() {
+    if (state.mode === 'countdown') state.countT = 0.001;
+  },
+  teleport(dist, px = 0, py = 0) {
+    state.dist = clamp(dist, 0, FINISH_DIST - 1);
+    state.px = px;
+    state.py = py;
+    state.sectorIndex = sectorIndexAt(state.dist);
+    // Fast-forward gust bookkeeping so skipped gusts don't fire all at once.
+    for (const g of GUSTS) {
+      if (g.s < state.dist - 4) { state.gustStarted[g.id] = 1; state.gustWarned[g.id] = 1; }
+    }
+    state.activeGust = null;
+    state.warnGust = null;
+  },
+  simulate(seconds, opts = {}) {
+    // Fast-forward the simulation deterministically (no rendering).
+    resetRunState();
+    state.mode = 'playing';
+    state.dist = opts.dist || 0;
+    state.px = opts.px || 0;
+    state.py = opts.py || 0;
+    auto.enabled = opts.auto !== undefined ? !!opts.auto : auto.enabled;
+    state.speed = opts.speed !== undefined ? opts.speed : speedAt(state.dist);
+    const steps = Math.round(seconds * 60);
+    const trace = [];
+    for (let i = 0; i < steps; i++) {
+      if (state.mode === 'playing') {
+        if (auto.enabled) applyAutopilot();
+        stepSim(1 / 60);
+      } else if (state.mode === 'falling') {
+        stepFalling(1 / 60);
+      } else if (state.mode === 'finishing') {
+        stepFinishing(1 / 60);
+      } else break;
+      if (opts.trace && state.dist >= (opts.traceFrom || 0) && state.dist <= (opts.traceTo || 1e9) && i % (opts.traceEvery || 6) === 0) {
+        trace.push({
+          d: +state.dist.toFixed(0), px: +state.px.toFixed(1), py: +state.py.toFixed(1),
+          r: +(state.roll * RAD2DEG).toFixed(1), p: +(state.pitch * RAD2DEG).toFixed(1),
+          ix: +input.x.toFixed(2), iy: +input.y.toFixed(2),
+          wx: +state.windX.toFixed(1), wy: +state.windY.toFixed(1),
+          tilt: +state.tiltDeg.toFixed(1), g: state.activeGust ? state.activeGust.g.id : -1,
+        });
+      }
+    }
+    if (state.mode === 'result') {
+      hud.setMode('result');
+      hud.showResult(state.result);
+    }
+    return {
+      mode: state.mode,
+      dist: +state.dist.toFixed(1),
+      px: +state.px.toFixed(2),
+      py: +state.py.toFixed(2),
+      score: state.score,
+      shards: state.shardCount,
+      hits: state.hitCount,
+      chain: state.chain,
+      bestChain: state.bestChain,
+      tiltDeg: +state.tiltDeg.toFixed(1),
+      result: state.result,
+      trace,
+    };
+  },
+};
