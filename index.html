@@ -2,236 +2,271 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-    <meta name="theme-color" content="#05030f" />
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%2368edff'/%3E%3Cstop offset='1' stop-color='%23ff5bd8'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='14' fill='%2305030f'/%3E%3Cpath d='M32 6 48 22 40 54H24L16 22z' fill='url(%23g)'/%3E%3Cpath d='M32 14v34M22 28h20' stroke='%23fff' stroke-width='2.5' opacity='.7'/%3E%3C/svg%3E" />
-    <meta name="description" content="Glass Joystick — Prism Run. A first-person 3D arcade flight game piloted with a crystal joystick." />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="theme-color" content="#07031c" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%2368edff'/%3E%3Cstop offset='1' stop-color='%23ff5bd8'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='14' fill='%2307031c'/%3E%3Ccircle cx='32' cy='40' r='14' fill='none' stroke='url(%23g)' stroke-width='4'/%3E%3Cpath d='M32 40 38 16' stroke='%23fff' stroke-width='5' stroke-linecap='round'/%3E%3Ccircle cx='39' cy='14' r='6' fill='url(%23g)'/%3E%3C/svg%3E" />
+    <meta name="description" content="Glass Joystick — Prism Run. A first-person 3D sky-balance game: stand on a glass platform, tilt the crystal joystick against the wind and reach the Prism Spire." />
     <title>Glass Joystick — Prism Run</title>
-    <script type="module" crossorigin src="./assets/index-s3Zt9JTY.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-DCoKS40C.css">
+    <script type="module" crossorigin src="./assets/index-Bqkjgwq9.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-DIoMGbup.css">
   </head>
-  <body>
+  <body data-mode="loading">
     <div id="app">
-      <canvas id="scene" aria-label="Glass Joystick game view"></canvas>
+      <canvas id="scene" aria-label="First-person view from a glass platform with a crystal joystick"></canvas>
       <div class="fx-vignette" aria-hidden="true"></div>
       <div class="fx-grain" aria-hidden="true"></div>
-      <div id="damage" class="fx-damage" aria-hidden="true"></div>
-      <div id="boostTint" class="fx-boost" aria-hidden="true"></div>
+      <div id="dangerVeil" class="fx-danger" aria-hidden="true"></div>
+      <div id="gyroFlash" class="fx-gyro" aria-hidden="true"></div>
 
-      <!-- ======================= IN-FLIGHT HUD ======================= -->
+      <!-- Drag origin feedback -->
+      <div id="dragRing" class="drag-ring" aria-hidden="true"><div class="drag-knob"></div></div>
+
+      <!-- Loading -->
+      <div id="loading" class="loading">
+        <div class="loading-card">
+          <div class="loading-prism"><i></i></div>
+          <span class="kicker">PRISM RUN</span>
+          <b>POLISHING THE GLASS</b>
+          <small>forging platform &amp; joystick</small>
+        </div>
+      </div>
+
+      <!-- ======================= IN-GAME HUD ======================= -->
       <div id="hud" class="hud is-hidden" aria-live="off">
         <header class="hud-top">
-          <div class="hud-block hud-sector">
-            <span class="kicker">SECTOR 07 // GLASS CATHEDRAL</span>
-            <div class="sector-line"><span class="pulse-dot"></span><span id="sectorText">APPROACH VECTOR</span></div>
+          <div class="hud-chip sector-chip">
+            <span class="kicker">SECTOR <b id="sectorNum">01</b> // PRISM CURRENT</span>
+            <span class="sector-name" id="sectorName">CLEAR SKY</span>
           </div>
 
-          <div class="hud-timer">
-            <span class="kicker">TIME CRYSTAL</span>
-            <div id="timerVal" class="timer-val">0:42.0</div>
-            <div class="timer-bar"><div id="timerFill" class="timer-fill"></div></div>
+          <div class="hud-progress">
+            <div class="progress-head">
+              <span class="kicker">PRISM SPIRE</span>
+              <span class="dist-val"><b id="distVal">0000</b><small>m</small></span>
+              <span class="speed-val"><b id="speedVal">00</b><small>m/s</small></span>
+            </div>
+            <div class="progress-track" id="progressTrack">
+              <div class="progress-fill" id="progressFill"></div>
+              <div class="progress-gusts" id="progressGusts"></div>
+              <div class="progress-dot" id="progressDot"></div>
+            </div>
           </div>
 
-          <div class="hud-block hud-score">
-            <div class="score-cell">
-              <span class="kicker">SCORE</span>
-              <span id="scoreVal" class="score-val">000000</span>
+          <div class="hud-right">
+            <div class="hud-chip score-chip">
+              <div class="score-main">
+                <span class="kicker">SCORE</span>
+                <span class="score-val" id="scoreVal">000000</span>
+              </div>
+              <div class="chain-box">
+                <span class="chain-label">CHAIN</span>
+                <span class="chain-val" id="chainVal">×1</span>
+                <div class="chain-bar"><i id="chainFill"></i></div>
+              </div>
             </div>
-            <div class="score-cell combo-cell">
-              <span class="kicker">CHAIN</span>
-              <span id="comboVal" class="combo-val">×1</span>
-            </div>
+            <button id="btnMute" class="icon-btn" aria-label="Mute sound" title="Mute (M)">
+              <svg class="ic-on" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor"/><path d="M16 8.5c1.4 1 2.2 2.2 2.2 3.5s-.8 2.5-2.2 3.5M18.6 5.8c2.2 1.7 3.4 3.8 3.4 6.2s-1.2 4.5-3.4 6.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+              <svg class="ic-off" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor"/><path d="m16.5 9 4.5 6m0-6-4.5 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+            </button>
+            <button id="btnPause" class="icon-btn" aria-label="Pause" title="Pause (Esc)">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="5" width="4.2" height="14" rx="1.2" fill="currentColor"/><rect x="13.8" y="5" width="4.2" height="14" rx="1.2" fill="currentColor"/></svg>
+            </button>
           </div>
         </header>
 
-        <div id="progressRail" class="progress-rail" aria-hidden="true">
-          <div id="progressFill" class="progress-fill"></div>
-          <div id="progressShip" class="progress-ship"></div>
-        </div>
-
-        <div class="hud-bottom-left">
-          <div class="meter-block">
-            <div class="meter-head"><span class="kicker">PRISM SHIELD</span><span id="shieldVal" class="meter-val">100</span></div>
-            <div class="meter"><div id="shieldFill" class="meter-fill shield"></div></div>
-          </div>
-          <div class="meter-block">
-            <div class="meter-head"><span class="kicker">BOOST CELL</span><span id="boostVal" class="meter-val">60</span></div>
-            <div class="meter thin"><div id="boostFill" class="meter-fill boost"></div></div>
+        <!-- Gust alert banner -->
+        <div id="windBanner" class="wind-banner is-off">
+          <span class="wind-arrow">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h16M12 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </span>
+          <div class="wind-text">
+            <b id="windTag">CROSSWIND INCOMING</b>
+            <span id="windSub">PUSHING RIGHT · BRACE THE STICK</span>
           </div>
         </div>
 
-        <div class="hud-bottom-right">
-          <span class="kicker">VELOCITY</span>
-          <div class="speed-val"><span id="speedVal">072</span><small>m/s</small></div>
-          <div class="hud-counts">
-            <span>GATES <b id="gateVal">0/14</b></span>
-            <span>SHARDS <b id="shardVal">0</b></span>
+        <!-- Shard pickup pop -->
+        <div id="pickupToast" class="pickup-toast" aria-live="polite"></div>
+        <!-- Event toasts -->
+        <div id="toasts" class="toasts"></div>
+
+        <!-- Sector banner -->
+        <div id="sectorFlash" class="sector-flash" aria-hidden="true">
+          <span class="sf-kicker" id="sfKicker">SECTOR 02</span>
+          <b class="sf-title" id="sfTitle">CROSSWIND</b>
+          <span class="sf-sub" id="sfSub">HOLD THE GLASS STEADY</span>
+        </div>
+
+        <footer class="hud-bottom">
+          <!-- Balance / tilt + wind -->
+          <div class="balance-panel">
+            <div class="balance-dial">
+              <canvas id="tiltDial" width="260" height="260" aria-label="Platform tilt indicator"></canvas>
+              <div class="dial-center">
+                <b id="tiltVal">0°</b>
+                <span id="tiltStatus" data-level="ok">LEVEL</span>
+              </div>
+            </div>
+            <div class="balance-info">
+              <span class="kicker">BALANCE</span>
+              <div class="wind-read">
+                <span class="wind-mini-arrow" id="windMiniArrow">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h16M12 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </span>
+                <div class="wind-read-text">
+                  <b id="windStrength" data-level="calm">CALM · 0°</b>
+                  <small id="windDirText">AIR STILL</small>
+                </div>
+              </div>
+              <div class="fall-bar"><i id="fallFill"></i></div>
+              <span class="fall-label" id="fallLabel">TILT LIMIT 28°</span>
+            </div>
           </div>
-        </div>
 
-        <div id="reticle" class="reticle" aria-hidden="true">
-          <span class="ret-ring"></span>
-          <span class="ret-dot"></span>
-          <span class="ret-tick t"></span>
-          <span class="ret-tick r"></span>
-          <span class="ret-tick b"></span>
-          <span class="ret-tick l"></span>
-        </div>
+          <div class="hud-hint" id="hudHint">
+            <span class="only-desktop">DRAG TO TILT · <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> · <kbd>SPACE</kbd> GYRO</span>
+            <span class="only-touch">DRAG ANYWHERE TO TILT THE JOYSTICK</span>
+          </div>
 
-        <div id="gateMarker" class="gate-marker" aria-hidden="true">
-          <span class="gm-bracket"></span>
-          <span class="gm-label" id="gmLabel">GATE 01</span>
-          <span class="gm-dist" id="gmDist">170 m</span>
-        </div>
-
-        <div id="boundaryWarn" class="boundary-warn">EDGE OF THE GLASS // EASE BACK TO CENTRE</div>
-        <div id="boostHint" class="boost-hint">BOOST READY — HOLD <kbd>SPACE</kbd></div>
-      </div>
-
-      <!-- ======================= TITLE / MENU ======================= -->
-      <section id="menu" class="screen menu">
-        <div class="menu-shade" aria-hidden="true"></div>
-        <div class="menu-copy">
-          <div class="eyebrow"><span class="eyebrow-line"></span>FIRST-PERSON CRYSTAL FLIGHT // 01</div>
-          <h1 class="title" aria-label="Glass Joystick">
-            <span class="title-glass">GLASS</span>
-            <span class="title-joy">JOYSTICK</span>
-          </h1>
-          <div class="subtitle"><span class="subtitle-bar"></span><span>PRISM RUN</span><span class="subtitle-tag">14 GATES · 2.3 KM</span></div>
-          <p class="lede">
-            Grip the crystal stick. Thread fourteen prism gates, harvest light shards, and outrun the collapse of the glass cathedral.
-          </p>
-          <div class="cta-row">
-            <button id="startBtn" class="btn btn-primary" type="button">
-              <span class="btn-glow"></span>
-              <span class="btn-label">ENGAGE FLIGHT</span>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h13M12 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <!-- Gyro lock -->
+          <div class="gyro-wrap">
+            <button id="btnGyro" class="gyro-btn" aria-label="Activate gyro lock">
+              <span class="gyro-ring"></span>
+              <span class="gyro-icon">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 4v5c0 4.4-2.9 7.6-7 9-4.1-1.4-7-4.6-7-9V7l7-4z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M12 7.2 15.6 12 12 16.8 8.4 12 12 7.2z" fill="currentColor"/></svg>
+              </span>
+              <span class="gyro-label">GYRO LOCK</span>
+              <span class="gyro-state" id="gyroState">READY</span>
+              <span class="gyro-key only-desktop">SPACE</span>
             </button>
-            <div class="best-chip">
-              <span class="kicker">BEST RUN</span>
-              <b id="bestScore">NO RECORD</b>
-            </div>
           </div>
-          <div class="menu-meta">
-            <span><i class="meta-dot cyan"></i>DESKTOP + TOUCH</span>
-            <span><i class="meta-dot pink"></i>3D FIRST PERSON</span>
-            <span><i class="meta-dot gold"></i>SYNTH AUDIO</span>
-          </div>
-        </div>
-
-        <div class="menu-hint-card" aria-hidden="true">
-          <span class="kicker">GIMBAL STATUS</span>
-          <div class="hint-row"><span class="status-led"></span><b>GLASS CORE ONLINE</b></div>
-          <div class="hint-bars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
-          <p>14 prism gates · 1.7 km visibility</p>
-        </div>
-
-        <div class="menu-bottom">
-          <div class="control-card glass">
-            <div class="control-icon">
-              <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="7" y="3" width="18" height="26" rx="9" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M16 8v7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="16" cy="15" r="2.4" fill="currentColor"/></svg>
-            </div>
-            <div><b>MOUSE / DRAG</b><span>Tilt the glass joystick to bank &amp; climb</span></div>
-          </div>
-          <div class="control-card glass">
-            <div class="control-icon">
-              <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="9" width="6" height="7" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.6"/><rect x="10.5" y="9" width="6" height="7" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.6"/><rect x="18" y="9" width="6" height="7" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.6"/><rect x="25" y="9" width="5" height="7" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 22h13M20 18l4 4-4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
-            </div>
-            <div><b>W A S D / ARROWS</b><span>Thruster trim for precision lines</span></div>
-          </div>
-          <div class="control-card glass">
-            <div class="control-icon">
-              <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M17 3 6 18h8l-1 11 13-17h-9z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
-            </div>
-            <div><b>SPACE</b><span>Overdrive boost — faster, louder, brighter</span></div>
-          </div>
-          <div class="control-card glass">
-            <div class="control-icon">
-              <svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-dasharray="3 3"/><path d="M16 10v6l4 3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none"/></svg>
-            </div>
-            <div><b>GATES + SHARDS</b><span>Each gate buys time; shards feed your boost</span></div>
-          </div>
-        </div>
-        <footer class="menu-foot">
-          <span>ESC RELEASES THE STICK · M TOGGLES AUDIO</span>
-          <span>PILOT LINK // READY</span>
         </footer>
-      </section>
+      </div>
 
       <!-- ======================= COUNTDOWN ======================= -->
       <div id="countdown" class="countdown is-hidden" aria-live="assertive">
-        <div class="countdown-ring"></div>
-        <span id="countdownNum">3</span>
-        <small id="countdownSub">CALIBRATING GIMBAL</small>
+        <div class="countdown-num" id="countdownNum">3</div>
+        <div class="countdown-sub" id="countdownSub">STEADY THE PLATFORM</div>
       </div>
 
+      <!-- ======================= MENU ======================= -->
+      <section id="menu" class="screen menu">
+        <div class="menu-panel">
+          <div class="eyebrow"><span class="eyebrow-line"></span>FIRST-PERSON SKY BALANCE // 01</div>
+          <h1 class="title">
+            <span class="t-glass">GLASS</span>
+            <span class="t-joy">JOYSTICK</span>
+          </h1>
+          <div class="subtitle"><span class="sub-rule"></span>PRISM RUN <em>· SKY BALANCE</em></div>
+          <p class="lede">
+            You stand on a glass platform above the cloud sea, one hand on the crystal joystick.
+            Lean into the wind, keep your balance and ride the prism current to the Spire.
+          </p>
+
+          <div class="menu-actions">
+            <button id="startBtn" class="btn-primary">
+              <span class="bp-label">STEP ONTO THE PLATFORM</span>
+              <span class="bp-arrow">→</span>
+            </button>
+            <div class="best-chip">
+              <span class="kicker">BEST RUN</span>
+              <b id="menuBest">NO RECORD</b>
+            </div>
+          </div>
+
+          <div class="control-grid">
+            <div class="ctrl-card">
+              <span class="ctrl-icon">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 5.5v4M12 14.5v4M5.5 12h4M14.5 12h4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="12" r="2.2" fill="currentColor"/></svg>
+              </span>
+              <div>
+                <b>MOUSE / TOUCH</b>
+                <small>Drag anywhere to tilt the glass joystick. Release to let it spring back.</small>
+              </div>
+            </div>
+            <div class="ctrl-card">
+              <span class="ctrl-icon">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="7" width="18" height="10" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M7 10v4M5 12h4M15.5 11h.01M17.5 13h.01" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+              </span>
+              <div>
+                <b>W A S D / ARROWS</b>
+                <small>Push the stick with keys to steer laterally and change height.</small>
+              </div>
+            </div>
+            <div class="ctrl-card">
+              <span class="ctrl-icon">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 4v5c0 4.4-2.9 7.6-7 9-4.1-1.4-7-4.6-7-9V7l7-4z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M12 7.2 15.6 12 12 16.8 8.4 12 12 7.2z" fill="currentColor"/></svg>
+              </span>
+              <div>
+                <b>SPACE · GYRO LOCK</b>
+                <small>Snap the platform back to level and shrug off a gust. Short cooldown.</small>
+              </div>
+            </div>
+            <div class="ctrl-card">
+              <span class="ctrl-icon">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 19 12 12 21 5 12z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M12 8.5 15 12l-3 3.5L9 12z" fill="currentColor"/></svg>
+              </span>
+              <div>
+                <b>SHARDS · STORM MINES</b>
+                <small>Chain light shards for score. Dodge storm mines — hits kick you off balance.</small>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="menu-foot">
+          <span>DESKTOP · TOUCH</span>
+          <span>3D FIRST PERSON</span>
+          <span>SYNTH AUDIO</span>
+        </div>
+      </section>
+
       <!-- ======================= PAUSE ======================= -->
-      <section id="pause" class="screen modal-screen is-hidden">
-        <div class="modal glass">
-          <div class="eyebrow center"><span class="eyebrow-line"></span>FLIGHT SUSPENDED<span class="eyebrow-line"></span></div>
-          <h2 class="modal-title">STICK <span>RELEASED</span></h2>
-          <p class="modal-sub">The cathedral waits. Re-engage the gimbal to keep your line.</p>
-          <div class="modal-stats">
-            <div><span class="kicker">SCORE</span><b id="pauseScore">0</b></div>
-            <div><span class="kicker">GATES</span><b id="pauseGates">0/14</b></div>
-            <div><span class="kicker">TIME LEFT</span><b id="pauseTime">0:00</b></div>
+      <section id="pause" class="screen pause is-hidden">
+        <div class="card pause-card">
+          <span class="kicker">HOVER HOLD // PAUSED</span>
+          <h2>PLATFORM STEADY</h2>
+          <p>The current is holding its breath. Your run is safe.</p>
+          <div class="card-actions">
+            <button id="resumeBtn" class="btn-primary"><span class="bp-label">RESUME BALANCE</span><span class="bp-arrow">→</span></button>
+            <button id="pauseRestart" class="btn-ghost">RESTART RUN</button>
+            <button id="pauseMenu" class="btn-ghost">BACK TO TITLE</button>
           </div>
-          <div class="modal-actions">
-            <button id="resumeBtn" class="btn btn-primary" type="button"><span class="btn-label">RESUME FLIGHT</span></button>
-            <button id="pauseRestartBtn" class="btn btn-ghost" type="button">RESTART RUN</button>
-            <button id="pauseMenuBtn" class="btn btn-ghost" type="button">EXIT TO TITLE</button>
+          <div class="card-foot">
+            <span class="kicker">BEST RUN</span><b id="pauseBest">—</b>
           </div>
-          <p class="modal-note">Mouse steering resumes when you click back into the cockpit.</p>
         </div>
       </section>
 
       <!-- ======================= RESULT ======================= -->
-      <section id="result" class="screen modal-screen is-hidden">
-        <div class="modal glass result-modal">
-          <div id="resultEyebrow" class="eyebrow center"><span class="eyebrow-line"></span>CORE REACHED<span class="eyebrow-line"></span></div>
-          <h2 id="resultTitle" class="modal-title">PRISM <span>CORE</span></h2>
-          <p id="resultSub" class="modal-sub">You threaded the glass cathedral and woke the Prism Core.</p>
-          <div class="result-grid">
-            <div class="result-main">
+      <section id="result" class="screen result is-hidden">
+        <div id="resultCard" class="card result-card">
+          <span class="kicker" id="resultKicker">PRISM SPIRE // REACHED</span>
+          <h2 id="resultTitle">HORIZON REACHED</h2>
+          <p id="resultSub">You balanced the Prism Run.</p>
+
+          <div class="result-score-row">
+            <div class="result-score-box">
               <span class="kicker">FINAL SCORE</span>
-              <b id="resultScore">0</b>
-              <span id="resultBest" class="new-best">NEW BEST</span>
+              <b id="resultScore" class="result-score">000000</b>
+              <div id="resultBreakdown" class="result-breakdown">—</div>
             </div>
-            <div class="result-stats">
-              <div><span class="kicker">GATES</span><b id="resultGates">0/14</b></div>
-              <div><span class="kicker">SHARDS</span><b id="resultShards">0</b></div>
-              <div><span class="kicker">TIME LEFT</span><b id="resultTime">0.0s</b></div>
-              <div><span class="kicker">SHIELD</span><b id="resultShield">100%</b></div>
-            </div>
+            <div id="resultBest" class="result-best">BEST 000000</div>
           </div>
-          <div class="modal-actions">
-            <button id="retryBtn" class="btn btn-primary" type="button"><span class="btn-label">FLY AGAIN</span></button>
-            <button id="resultMenuBtn" class="btn btn-ghost" type="button">EXIT TO TITLE</button>
+
+          <div class="result-stats">
+            <div class="stat"><span class="kicker">DISTANCE</span><b id="statDist">0 m</b></div>
+            <div class="stat"><span class="kicker">SHARDS</span><b id="statShards">0 / 0</b></div>
+            <div class="stat"><span class="kicker">BEST CHAIN</span><b id="statChain">×1</b></div>
+            <div class="stat"><span class="kicker">POISE</span><b id="statPoise">+0</b></div>
+            <div class="stat"><span class="kicker">TIME</span><b id="statTime">0:00.0</b></div>
+          </div>
+
+          <div class="card-actions">
+            <button id="resultAgain" class="btn-primary"><span class="bp-label">RUN IT AGAIN</span><span class="bp-arrow">→</span></button>
+            <button id="resultMenu" class="btn-ghost">BACK TO TITLE</button>
           </div>
         </div>
       </section>
-
-      <!-- ======================= TOASTS ======================= -->
-      <div id="toast" class="toast" aria-live="polite"></div>
-
-      <!-- ======================= TOP-RIGHT ACTIONS ======================= -->
-      <div class="corner-actions">
-        <button id="muteBtn" class="icon-btn" type="button" aria-label="Toggle audio" title="Toggle audio (M)">
-          <svg class="ic-sound-on" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
-          <svg class="ic-sound-off" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="m16.5 9.5 5 5m0-5-5 5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
-        </button>
-        <button id="pauseBtn" class="icon-btn is-hidden" type="button" aria-label="Pause flight" title="Pause">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14M16 5v14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
-        </button>
-        <button id="boostBtn" class="icon-btn boost-touch is-hidden" type="button" aria-label="Hold to boost" title="Hold to boost">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 5 14h6l-1 8 9-13h-6z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
-        </button>
-      </div>
-
-      <div id="loading" class="loading">
-        <div class="loading-core"></div>
-        <span>POLISHING THE GLASS</span>
-      </div>
     </div>
 
   </body>
