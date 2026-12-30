@@ -1,0 +1,20 @@
+{
+  "name": "glass-joystick",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Glass Joystick — Prism Run. A first-person 3D arcade flight game controlled with a crystal joystick.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "build": "vite build --base ./",
+    "preview": "vite preview --host 0.0.0.0"
+  },
+  "dependencies": {
+    "@fontsource/orbitron": "^6.0.0",
+    "@fontsource/rajdhani": "^6.0.0",
+    "three": "^0.188.0"
+  },
+  "devDependencies": {
+    "vite": "^8.4.6"
+  }
+}
